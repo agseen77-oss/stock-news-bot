@@ -9821,7 +9821,7 @@ def _render_arrow120_audit():
 
 # ======================= 고정매수 · PSAR/하이킨아시 핵심 매도검증 =======================
 CORE_EXIT_RESULT=Path("data")/"core_exit_lab"/"result.json"
-CORE_EXIT_VERSION="FIXED_ABC_PSAR_HEIKIN_EXIT_V1_20261022"
+CORE_EXIT_VERSION="LIVE_B_STOP_2R_VS_PSAR_HEIKIN_V2_20261208"
 CORE_EXIT_COST=0.35
 
 def _core_exit_prepare(h):
@@ -9855,28 +9855,28 @@ def _core_exit_prepare(h):
             psar[i]=candidate;trend[i]=1 if up else -1
     z["psar"]=psar;z["psar_up"]=trend==1;return z
 
-def _core_exit_trade(z,ei,entry,stop,mode,max_hold=60):
+def _core_exit_trade(z,ei,entry,stop,mode,max_hold=20):
     risk=entry-stop
     if risk<=0:return None
-    peak=entry;trough=entry;peak_close=entry;armed=False;exit_i=None;exit_price=None;reason="";partial=0.0
-    last=min(len(z)-1,ei+max_hold)
-    for j in range(ei+1,last+1):
-        o,hi,lo,c=map(float,(z.open.iat[j],z.high.iat[j],z.low.iat[j],z.close.iat[j]));peak=max(peak,hi);trough=min(trough,lo);peak_close=max(peak_close,c)
-        if o<stop or lo<stop:exit_i=j;exit_price=o if o<stop else stop;reason="C저점 손절";break
-        if hi>=entry+risk:
-            if mode=="1R절반+HA·PSAR" and partial==0:partial=.5
-            armed=True
-        if mode=="현재 복합매도":
-            atr=float(z.atr14.iat[j]) if pd.notna(z.atr14.iat[j]) else np.nan;fib38=peak-.382*(peak-stop);hist=z.macd_hist
-            tech=bool(j>=2 and c<=float(z.ma10.iat[j]) and float(z.close.iat[j-1])>float(z.ma10.iat[j-1]) and hist.iat[j]<hist.iat[j-1]<hist.iat[j-2])
-            trail=bool(np.isfinite(atr) and c<peak_close-max(2*atr,peak_close*.04))
-            if peak>entry and (c<=fib38 or tech or trail):exit_i=j;exit_price=c;reason="현재 복합매도";break
-        elif armed and j<len(z)-1:
-            psar_break=bool(pd.notna(z.psar.iat[j]) and c<float(z.psar.iat[j]))
-            ha2=bool(j>=1 and z.ha_red.iat[j] and z.ha_red.iat[j-1])
-            trigger=psar_break if mode=="1R후 PSAR" else (psar_break and ha2)
-            if trigger:exit_i=j+1;exit_price=float(z.open.iat[j+1]);reason="PSAR 이탈" if mode=="1R후 PSAR" else "HA 2음봉+PSAR";break
-    if exit_i is None:exit_i=last;exit_price=float(z.close.iat[last]);reason="60일 종료"
+    target_2r=float(krx_ceil_price(entry+2*risk))
+    peak=entry;trough=entry;armed=False;exit_i=None;exit_price=None;reason="";partial=0.0
+    last=min(len(z)-1,ei+max_hold-1)
+    for j in range(ei,last+1):
+        o,hi,lo,c=map(float,(z.open.iat[j],z.high.iat[j],z.low.iat[j],z.close.iat[j]));peak=max(peak,hi);trough=min(trough,lo)
+        if o<=stop:exit_i=j;exit_price=o;reason="B저점 갭손절";break
+        if lo<=stop:exit_i=j;exit_price=stop;reason="B저점 손절";break
+        if mode=="실전 B손절·2R·20일":
+            if hi>=target_2r:exit_i=j;exit_price=max(target_2r,o);reason="2R 전량익절";break
+        else:
+            if hi>=entry+risk:
+                if mode=="1R절반+HA·PSAR" and partial==0:partial=.5
+                armed=True
+            if armed and j<len(z)-1:
+                psar_break=bool(pd.notna(z.psar.iat[j]) and c<float(z.psar.iat[j]))
+                ha2=bool(j>=1 and z.ha_red.iat[j] and z.ha_red.iat[j-1])
+                trigger=psar_break if mode=="1R후 PSAR" else (psar_break and ha2)
+                if trigger:exit_i=j+1;exit_price=float(z.open.iat[j+1]);reason="PSAR 이탈" if mode=="1R후 PSAR" else "HA 2음봉+PSAR";break
+    if exit_i is None:exit_i=last;exit_price=float(z.close.iat[last]);reason=f"{max_hold}일 종가청산"
     full_ret=(exit_price/entry-1)*100
     # 절반은 1R에서, 나머지는 최종 신호에서 매도한다. 비용은 전체 왕복 0.35%를 한 번만 반영한다.
     net=((risk/entry*100)*.5+full_ret*.5 if partial else full_ret)-CORE_EXIT_COST
@@ -9892,30 +9892,35 @@ def _core_exit_summary(rows,mode,period,split):
     return {"매도법":mode,"구간":period,"거래":len(q),"승률":round((q.순수익>0).mean()*100,1),"평균수익":round(q.순수익.mean(),2),"중앙값":round(q.순수익.median(),2),"손익비":round(pf,2),"수익보존율":round(capture,1) if capture is not None else None,"최대손실":round(q.순수익.min(),2),"평균보유일":round(q.보유일.mean(),1)}
 
 def _run_core_exit_lab():
-    modes=("현재 복합매도","1R후 PSAR","1R절반+HA·PSAR");rows=[];paths={}
+    modes=("실전 B손절·2R·20일","1R후 PSAR","1R절반+HA·PSAR");rows=[];paths={}
     for root in (TM_V4_DAILY_DIR,DAILY_CACHE_DIR):
         if root.exists():
-            for p in root.glob("*.csv"):paths.setdefault(p.stem,p)
-    bar=st.progress(0,text=f"핵심 매도검증 0/{len(paths)}");used=[]
+            for p in root.glob("*.csv"):
+                if p.stem not in paths or p.stat().st_size>paths[p.stem].stat().st_size:paths[p.stem]=p
+    bar=st.progress(0,text=f"실전 기준 매도검증 0/{len(paths)}");used=[]
     for n,(code,p) in enumerate(sorted(paths.items()),1):
         try:
-            h=pd.read_csv(p);z=_core_exit_prepare(h);base=_retained_combo_all_trades(h).get("전저점+20일선 상승",[])
+            h=pd.read_csv(p,parse_dates=["date"])
+            if len(h)<240:continue
+            z=_core_exit_prepare(h)
+            # 실전 진입 규칙(_entry_gate: A→반등→B지지→확인돌파, 다음날 시가, 위험 12%↓)과 동일한 신호만 사용
+            base=_gate_replay_trades(h,code,wide=True)
             if len(z):used.append(code)
             for signal in base:
-                hits=z.index[z.date.eq(pd.Timestamp(signal["진입일"]))]
+                hits=z.index[z.date.eq(pd.Timestamp(signal["entry_date"]))]
                 if not len(hits):continue
-                ei=int(hits[0]);entry=float(signal["실제진입가"]);stop=float(signal["C저점"])
+                ei=int(hits[0]);entry=float(signal["entry"]);stop=float(signal["stop"])
                 for mode in modes:
-                    t=_core_exit_trade(z,ei,entry,stop,mode)
-                    if t:t.update({"매도법":mode,"종목코드":str(code).zfill(6),"진입일":signal["진입일"],"진입가":entry,"C저점":stop});rows.append(t)
+                    t=_core_exit_trade(z,ei,entry,stop,mode,max_hold=GATE_HOLD)
+                    if t:t.update({"매도법":mode,"종목코드":str(code).zfill(6),"진입일":signal["entry_date"],"진입가":entry,"B저점":stop});rows.append(t)
         except Exception:pass
-        if n%5==0 or n==len(paths):bar.progress(n/max(1,len(paths)),text=f"핵심 매도검증 {n}/{len(paths)}")
+        if n%5==0 or n==len(paths):bar.progress(n/max(1,len(paths)),text=f"실전 기준 매도검증 {n}/{len(paths)}")
     bar.empty();dates=sorted({pd.Timestamp(x["진입일"]) for x in rows});split=dates[max(0,min(len(dates)-1,int(len(dates)*.6)-1))] if dates else pd.Timestamp("2099-12-31")
     summary=[_core_exit_summary(rows,m,p,split) for m in modes for p in (f"개발 60% (~{split.date()})",f"독립확인 40% ({split.date()} 이후)")]
     dev=[x for x in summary if x["구간"].startswith("개발") and x["거래"]>=30 and (x.get("평균수익") or -99)>0];winner=max(dev,key=lambda x:((x.get("손익비") or 0),(x.get("수익보존율") or 0),x.get("평균수익") or -99),default=None)
     confirm=next((x for x in summary if winner and x["매도법"]==winner["매도법"] and x["구간"].startswith("독립확인")),None);base=next((x for x in summary if x["매도법"]==modes[0] and x["구간"].startswith("독립확인")),None)
     passed=bool(winner and winner["매도법"]!=modes[0] and confirm and base and confirm["거래"]>=30 and confirm["평균수익"]>0 and confirm["손익비"]>1 and confirm["손익비"]>=base["손익비"] and confirm["최대손실"]>=base["최대손실"])
-    result={"version":CORE_EXIT_VERSION,"updated_at":now_kst().strftime("%Y-%m-%d %H:%M"),"stocks":len(set(used)),"split_date":str(split.date()),"summary":summary,"winner":winner,"confirmation":confirm,"baseline":base,"verdict":f"채택 후보 · {winner['매도법']}" if passed else "채택 보류 · 현재 매도 유지","trades":rows,"rules":["매수종목·진입일·진입가·C저점은 세 방식 모두 동일","모든 방식은 C저점 초기손절 유지","PSAR 표준값 0.02·0.02·0.20","PSAR은 1R 도달 뒤에만 활성화","하이킨아시는 실제 가격이 아닌 신호로만 사용","HA 복합형은 1R 절반익절 후 HA 2음봉과 PSAR 이탈이 동시에 확정되면 다음 날 시가 매도","왕복비용 0.35%·최대 60거래일","시간순 60% 개발·40% 독립확인","독립확인 30건 이상·손익비 1 초과·기존 대비 손익비 개선·최대손실 비악화 때만 채택"]}
+    result={"version":CORE_EXIT_VERSION,"updated_at":now_kst().strftime("%Y-%m-%d %H:%M"),"stocks":len(set(used)),"split_date":str(split.date()),"summary":summary,"winner":winner,"confirmation":confirm,"baseline":base,"verdict":f"채택 후보 · {winner['매도법']}" if passed else "채택 보류 · 실전 2R 매도 유지","trades":rows,"rules":["매수종목·진입일·진입가·B저점은 실전 _gate_replay_trades 기준으로 세 방식 모두 동일","모든 방식은 B저점 초기손절 유지 (최대 보유 20거래일 동일)","실전 기준은 B손절·실제 매수가 기준 2R 전량익절·20거래일 종가청산","PSAR 표준값 0.02·0.02·0.20 · 1R 도달 뒤에만 활성화","하이킨아시는 실제 가격이 아닌 신호로만 사용","HA 복합형은 1R 절반익절 후 HA 2음봉과 PSAR 이탈이 동시에 확정되면 다음 날 시가 매도","왕복비용 0.35%·최대 20거래일","시간순 60% 개발·40% 독립확인","독립확인 30건 이상·손익비 1 초과·기존 대비 손익비 개선·최대손실 비악화 때만 채택"]}
     _vg_write(CORE_EXIT_RESULT,result);return result
 
 def _render_core_exit_lab():
@@ -10233,10 +10238,94 @@ def _render_paper_order():
         st.markdown("#### 최근 모의주문 기록")
         st.dataframe(pd.DataFrame(logs[-20:][::-1]),use_container_width=True,hide_index=True)
 
+
+def _build_kakao_daily_report():
+    """긴 화면을 다 읽지 않아도 카카오톡으로 바로 보낼 수 있는 초간단 일일 보고서 생성."""
+    now=now_kst()
+    lines=[f"[스탁콤파스 일일 보고] {now.strftime('%Y-%m-%d %H:%M')}"]
+    # 1. 시장 상태
+    try:
+        mk=_gate_market_regimes()
+        k_txt=_mkt_text(_gate_mkt_now("KOSPI",mk))
+        q_txt=_mkt_text(_gate_mkt_now("KOSDAQ",mk))
+        lines.append(f"1. 시장: KOSPI {k_txt} / KOSDAQ {q_txt}")
+    except Exception:
+        lines.append("1. 시장: 확인불가")
+    # 2. 보유주 경고
+    try:
+        saved=_vg_read(CAMPAIGN_DIR/"portfolio_today.json")
+        items=saved.get("items",[]) if isinstance(saved,dict) else []
+        if not items:
+            lines.append("2. 계좌방어: 보유 7종목 오늘 판단 미갱신")
+        else:
+            alerts=[f"{x['name']}({x['action']})" for x in items if x.get("action") in ("매도우선","경계","교체검토")]
+            if alerts:
+                lines.append("2. 계좌방어 경고: "+", ".join(alerts[:3]))
+            else:
+                lines.append("2. 계좌방어: 즉시 매도/이탈 경고 없음 (유지)")
+    except Exception:
+        lines.append("2. 계좌방어: 확인불가")
+    # 3. 신규 매수 후보
+    disc=_vg_read(DISCOVERY_RESULT)
+    if isinstance(disc,dict) and disc.get("version")==DISCOVERY_VERSION:
+        fin=disc.get("final") or []
+        win=disc.get("winner")
+        if fin:
+            lines.append(f"3. 오늘 매수(골인 {len(fin)}종목):")
+            for x in fin[:2]:
+                calc=_rp_size(float(PORTFOLIO_CAPITAL),0.5,float(x.get("current",0)),float(x.get("stop",0)),0.35,2.0,15.0,0.0,3.0,float(x.get("target1",0)))
+                qty=calc.get("qty",0) if calc.get("ok") else 0
+                lines.append(f" - {x.get('name')}({x.get('code')}): 현재 {won(x.get('current'))} / 손절 {won(x.get('stop'))} / 목표 {won(x.get('target1'))} / 권장 {qty}주")
+        else:
+            w_txt=f"1위 {win.get('name')}({won(win.get('current'))}·{win.get('status')})" if win else "후보 없음"
+            lines.append(f"3. 오늘 매수: 골인 0종목(관망) · {w_txt}")
+    else:
+        lines.append("3. 오늘 매수: 오늘 후보 스캔 미실행")
+    # 4. 종가베팅
+    cb=_vg_read(CLOSE_BET_RESULT)
+    if isinstance(cb,dict) and cb.get("scan_date")==str(now.date()):
+        conf=[x for x in (cb.get("rows") or []) if x.get("confirmed")]
+        if conf:
+            lines.append("4. 종가베팅(15:25): "+", ".join(f"{x.get('name') or x.get('code')}({won(x.get('current'))})" for x in conf[:2]))
+        else:
+            lines.append("4. 종가베팅: 확정 후보 0종목")
+    else:
+        lines.append("4. 종가베팅: 15:20 이후 확인 예정")
+    # 5. 한 줄 결론
+    has_buy=bool(isinstance(disc,dict) and disc.get("version")==DISCOVERY_VERSION and (disc.get("final") or []))
+    if has_buy:
+        lines.append("5. 결론: 최종 후보 진입 조건(선호상한·수량) 확인 후 대응하세요.")
+    else:
+        lines.append("5. 결론: 신규 매수 없이 기존 보유주 손절선만 지키세요.")
+    return "\n".join(lines)
+
+def _send_kakao_to_me(text):
+    token=_secret("KAKAO_ACCESS_TOKEN")
+    if not token:return False,"KAKAO_ACCESS_TOKEN 미등록"
+    try:
+        payload={"template_object":json.dumps({"object_type":"text","text":text,"link":{"web_url":"https://stockcompass.streamlit.app","mobile_web_url":"https://stockcompass.streamlit.app"}},ensure_ascii=False)}
+        r=requests.post("https://kapi.kakao.com/v2/api/talk/memo/default/send",headers={"Authorization":f"Bearer {token}"},data=payload,timeout=8)
+        js=r.json() if r.content else {}
+        if r.status_code==200 and js.get("result_code")==0:return True,"카카오톡 나에게 보내기 완료"
+        return False,f"전송 실패 ({r.status_code}: {js.get('msg') or r.text[:100]})"
+    except Exception as e:
+        return False,f"전송 오류: {type(e).__name__}"
+
+def _render_kakao_daily_report():
+    msg=_build_kakao_daily_report()
+    with st.expander("📱 카카오톡 일일 요약 보고 (매일 10줄 확인)",expanded=True):
+        st.caption("오른쪽 위 복사 아이콘을 눌러 카카오톡에 바로 붙여넣으세요. KAKAO_ACCESS_TOKEN을 등록하면 원클릭 전송도 가능합니다.")
+        st.code(msg,language=None)
+        if _secret("KAKAO_ACCESS_TOKEN"):
+            if st.button("💬 내 카카오톡으로 지금 보내기",key="kakao_send_me_v43"):
+                ok,res_msg=_send_kakao_to_me(msg)
+                (st.success if ok else st.error)(res_msg)
+
 # V43 R3.1: 사용자 중심 의사결정 화면. 기존 계산/매매/검증 엔진 변경 없음.
 st.caption("V43 R3.1 · 행동 먼저 / 위험 먼저 / 검증은 별도 · 자동 주문 없음")
 main_view=st.radio("오늘 확인할 항목",["🎯 오늘 판단","🛡️ 내 계좌 방어","🔬 전략 검증"],horizontal=True,key="main_live_view_v43r31")
 if main_view=="🎯 오늘 판단":
+    _render_kakao_daily_report()
     st.markdown("### 오늘의 행동 순서")
     st.markdown("**① 보유주 경고 확인 → ② 신규 매수 후보 확인 → ③ 수량·손실 한도 확인 → ④ 주문 여부 결정**")
     st.caption("후보 선정과 실제 매수는 다릅니다. 조건이 미충족이면 관망하며, 검증 중인 매도법은 적용하지 않습니다.")
