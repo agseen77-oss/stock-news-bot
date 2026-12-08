@@ -9841,7 +9841,7 @@ def _core_exit_prepare(h):
     # 표준 Parabolic SAR: AF 0.02, 증가 0.02, 최대 0.20.
     psar=np.full(len(z),np.nan);trend=np.ones(len(z),dtype=int)
     if len(z)>=2:
-        up=bool(float(z.close.iat[1])>=float(z.close.iat[0]));af=.02;ep=float(z.high.iat[:2].max() if up else z.low.iat[:2].min());psar[1]=float(z.low.iat[:2].min() if up else z.high.iat[:2].max());trend[1]=1 if up else -1
+        up=bool(float(z.close.iat[1])>=float(z.close.iat[0]));af=.02;ep=float(z.high.iloc[:2].max() if up else z.low.iloc[:2].min());psar[1]=float(z.low.iloc[:2].min() if up else z.high.iloc[:2].max());trend[1]=1 if up else -1
         for i in range(2,len(z)):
             candidate=float(psar[i-1]+af*(ep-psar[i-1]))
             if up:
