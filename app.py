@@ -9924,8 +9924,23 @@ def _run_core_exit_lab():
     _vg_write(CORE_EXIT_RESULT,result);return result
 
 def _render_core_exit_lab():
+    import threading
     st.header("🧪 핵심 매도검증 · PSAR·하이킨아시")
-    st.caption("기존 매수는 전혀 바꾸지 않고 매도법만 비교합니다. 실패한 120화살표와 신호 0건인 200일선 검증은 화면에서 제거했습니다.")
+    st.caption("기존 매수는 전혀 바꾸지 않고 매도법만 비교합니다. 5년 일봉을 먼저 수집하면 수백 건의 장기 통계가 산출됩니다.")
+    with st.expander("📥 1단계 · 5년 과거 일봉 백그라운드 수집 (최초 1회 · 약 10~15분)",expanded=True):
+        cs=_vg_read(GATE_COLLECT_STATE) or {"phase":"미실행"}
+        c1,c2=st.columns([2,1])
+        cn=c1.select_slider("수집 종목 수 (시총 상위 순 · 이어받기 지원)",options=[100,300,600],value=300,format_func=lambda v:f"{v}종목",key="core_5y_collect_n")
+        if c2.button("5년 일봉 수집 시작",key="core_5y_collect_start"):
+            if not kis_ready():st.error("KIS APP KEY/SECRET 연결이 필요합니다.")
+            elif cs.get("phase")=="COLLECTING":st.info("이미 백그라운드에서 수집 중입니다.")
+            else:
+                tg=_gate_collect_targets(cn,True);_s,_e,warm=_ad5_dates()
+                threading.Thread(target=_gate_collect_worker,args=(tg,warm,_e,kis_access_token()),daemon=True).start()
+                st.success(f"{len(tg)}종목 5년 일봉 수집을 시작했습니다. 다른 탭을 쓰셔도 계속 진행됩니다.")
+        st.caption(f"수집 상태: **{cs.get('phase')}** · {cs.get('done',0)}/{cs.get('total',0)}"+(f" · 현재 {cs.get('last')}" if cs.get("last") else "")+(f" · 실패 {cs.get('fail')}" if cs.get("fail") else ""))
+        if st.button("수집 상태 새로고침",key="core_5y_collect_refresh"):st.rerun()
+    st.markdown("**2단계 · 실전 기준(B손절·2R·20일) vs PSAR·하이킨아시 비교**")
     if st.button("PSAR·하이킨아시 매도 비교",type="primary",key="core_exit_start_v43"):
         with st.spinner("동일한 전저점 매수 건에 세 가지 매도법을 적용 중입니다..."):_run_core_exit_lab()
         st.rerun()
