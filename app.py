@@ -10239,18 +10239,121 @@ def _render_paper_order():
         st.dataframe(pd.DataFrame(logs[-20:][::-1]),use_container_width=True,hide_index=True)
 
 
+
+# ======================= 뉴스 · 전일 미국시장 위험 브레이크 =======================
+MACRO_HIGH_KEYWORDS=("미사일","전쟁","공습","계엄","서킷브레이커","사이드카","디폴트","뱅크런","폭락","블랙먼데이")
+MACRO_WARN_KEYWORDS=("관세","제재","급락","인플레이션","고환율","긴축","침체","금리인상","금리 인상","지정학")
+STOCK_CRITICAL_KEYWORDS=("유상증자","전환사채","신주인수권","감자","횡령","배임","압수수색","상장폐지","거래정지","관리종목","적자전환","어닝쇼크","임상중단","임상 중단","임상실패","임상 실패","리콜","불성실공시")
+STOCK_WARN_KEYWORDS=("적자","하락","급락","목표가 하향","오버행","공매도 과열","소송")
+STOCK_POSITIVE_KEYWORDS=("수주","공급계약","계약 체결","흑자전환","어닝 서프라이즈","최대 실적","자사주 소각","배당 확대","신약 승인","특허 취득")
+
+@st.cache_data(ttl=900,show_spinner=False)
+def _fetch_us_market_brief():
+    """전일 미국 주요 지수(나스닥·S&P500·SOX) 및 원달러 환율 등락률을 조회한다."""
+    symbols=[("나스닥","^IXIC"),("S&P500","^GSPC"),("SOX","^SOX"),("환율","KRW=X")]
+    items=[]
+    for label,sym in symbols:
+        try:
+            url=f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}?range=5d&interval=1d"
+            r=requests.get(url,headers=HEADERS,timeout=6)
+            if r.status_code!=200:continue
+            res=(r.json().get("chart") or {}).get("result") or []
+            if not res:continue
+            closes=[float(x) for x in (((res[0].get("indicators") or {}).get("quote") or [{}])[0].get("close") or []) if x is not None]
+            if len(closes)>=2 and closes[-2]>0:
+                chg=(closes[-1]/closes[-2]-1)*100
+                items.append({"name":label,"close":closes[-1],"chg_pct":round(chg,2)})
+        except Exception:pass
+    if not items:
+        return {"ok":False,"level":"확인불가","items":[],"summary":"미국 지수 조회 실패","block":False}
+    by_name={x["name"]:x["chg_pct"] for x in items}
+    ixic=by_name.get("나스닥",0.0);gspc=by_name.get("S&P500",0.0);sox=by_name.get("SOX",0.0);usdkrw=by_name.get("환율",0.0)
+    if ixic<=-2.0 or gspc<=-1.5 or sox<=-3.0:
+        level="보류";block=True
+    elif ixic<=-1.0 or gspc<=-0.8 or sox<=-1.8 or usdkrw>=1.0:
+        level="주의";block=False
+    elif ixic>=1.0 or sox>=1.5:
+        level="우호";block=False
+    else:
+        level="정상";block=False
+    summary=" / ".join(f"{x['name']} {x['chg_pct']:+.2f}%" for x in items)
+    return {"ok":True,"level":level,"items":items,"summary":summary,"block":block}
+
+def _parse_naver_titles(html,pattern):
+    titles=[];seen=set()
+    for m in re.findall(pattern,html or "",re.S|re.I):
+        t=re.sub(r"\s+"," ",re.sub(r"<[^>]+>","",m)).strip()
+        if t and len(t)>=6 and t not in seen:
+            seen.add(t);titles.append(t)
+    return titles
+
+@st.cache_data(ttl=900,show_spinner=False)
+def _fetch_market_news_risk():
+    """네이버 금융 주요 뉴스 헤드라인에서 거시·지정학 위험 키워드를 감지한다."""
+    try:
+        r=requests.get("https://finance.naver.com/news/mainnews.naver",headers=HEADERS,timeout=7)
+        html=r.content.decode("cp949",errors="ignore")
+        titles=_parse_naver_titles(html,r'<dd class="articleSubject"[^>]*>\s*<a[^>]*>(.*?)</a>')[:20]
+        if not titles:
+            titles=_parse_naver_titles(html,r'<a[^>]*class="[^"]*articleSubject[^"]*"[^>]*>(.*?)</a>')[:20]
+    except Exception:
+        return {"ok":False,"level":"확인불가","high_hits":[],"warn_hits":[],"titles":[],"block":False}
+    high_hits=[];warn_hits=[]
+    for t in titles:
+        hk=[k for k in MACRO_HIGH_KEYWORDS if k in t]
+        wk=[k for k in MACRO_WARN_KEYWORDS if k in t]
+        if hk:high_hits.append({"title":t,"keywords":hk})
+        elif wk:warn_hits.append({"title":t,"keywords":wk})
+    if high_hits:level="보류";block=True
+    elif len(warn_hits)>=3:level="주의";block=False
+    else:level="정상";block=False
+    return {"ok":True,"level":level,"high_hits":high_hits[:5],"warn_hits":warn_hits[:5],"titles":titles[:8],"block":block}
+
+@st.cache_data(ttl=900,show_spinner=False)
+def _fetch_stock_news_risk(code):
+    """개별 종목의 최근 뉴스 헤드라인에서 치명 악재(차단) 및 호재(참고)를 감지한다."""
+    code=str(code).zfill(6)
+    try:
+        r=requests.get(f"https://finance.naver.com/item/news_news.naver?code={code}",headers=HEADERS,timeout=7)
+        html=r.content.decode("cp949",errors="ignore")
+        titles=_parse_naver_titles(html,r'<td class="title"[^>]*>\s*<a[^>]*>(.*?)</a>')[:15]
+    except Exception:
+        return {"ok":False,"level":"확인불가","critical_hits":[],"warn_hits":[],"pos_hits":[],"titles":[],"block":False}
+    crit=[];warn=[];pos=[]
+    for t in titles:
+        ck=[k for k in STOCK_CRITICAL_KEYWORDS if k in t]
+        wk=[k for k in STOCK_WARN_KEYWORDS if k in t]
+        pk=[k for k in STOCK_POSITIVE_KEYWORDS if k in t]
+        if ck:crit.append({"title":t,"keywords":ck})
+        elif wk:warn.append({"title":t,"keywords":wk})
+        elif pk:pos.append({"title":t,"keywords":pk})
+    if crit:level="매수보류";block=True
+    elif len(warn)>=2:level="주의";block=False
+    elif pos:level="우호";block=False
+    else:level="정상";block=False
+    return {"ok":True,"level":level,"critical_hits":crit[:5],"warn_hits":warn[:5],"pos_hits":pos[:5],"titles":titles[:5],"block":block}
+
 def _build_kakao_daily_report():
     """긴 화면을 다 읽지 않아도 카카오톡으로 바로 보낼 수 있는 초간단 일일 보고서 생성."""
     now=now_kst()
     lines=[f"[스탁콤파스 일일 보고] {now.strftime('%Y-%m-%d %H:%M')}"]
-    # 1. 시장 상태
+    us=_fetch_us_market_brief()
+    mnews=_fetch_market_news_risk()
+    macro_block=bool(us.get("block") or mnews.get("block"))
+    # 0. 간밤 미국 및 시황 뉴스
+    us_tag="⚠️보류권고" if us.get("block") else ("🟡주의" if us.get("level")=="주의" else ("🟢우호" if us.get("level")=="우호" else "정상"))
+    news_tag="⚠️충격이슈" if mnews.get("block") else ("🟡주의" if mnews.get("level")=="주의" else "특이사항없음")
+    lines.append(f"0. 미국·뉴스: {us.get('summary','조회실패')} [{us_tag}] / 시황 [{news_tag}]")
+    if mnews.get("high_hits"):
+        lines.append(f"   - 주요이슈: {mnews['high_hits'][0]['title'][:42]}")
+    # 1. 국내 시장 상태
     try:
         mk=_gate_market_regimes()
         k_txt=_mkt_text(_gate_mkt_now("KOSPI",mk))
         q_txt=_mkt_text(_gate_mkt_now("KOSDAQ",mk))
-        lines.append(f"1. 시장: KOSPI {k_txt} / KOSDAQ {q_txt}")
+        lines.append(f"1. 국내시장: KOSPI {k_txt} / KOSDAQ {q_txt}")
     except Exception:
-        lines.append("1. 시장: 확인불가")
+        lines.append("1. 국내시장: 확인불가")
     # 2. 보유주 경고
     try:
         saved=_vg_read(CAMPAIGN_DIR/"portfolio_today.json")
@@ -10265,19 +10368,29 @@ def _build_kakao_daily_report():
                 lines.append("2. 계좌방어: 즉시 매도/이탈 경고 없음 (유지)")
     except Exception:
         lines.append("2. 계좌방어: 확인불가")
-    # 3. 신규 매수 후보
+    # 3. 신규 매수 후보 + 종목 뉴스 브레이크
     disc=_vg_read(DISCOVERY_RESULT)
+    stock_block=False
     if isinstance(disc,dict) and disc.get("version")==DISCOVERY_VERSION:
         fin=disc.get("final") or []
         win=disc.get("winner")
         if fin:
             lines.append(f"3. 오늘 매수(골인 {len(fin)}종목):")
             for x in fin[:2]:
+                sn=_fetch_stock_news_risk(x.get("code",""))
+                if sn.get("block"):stock_block=True
+                ntag=f"⛔악재({','.join(sn['critical_hits'][0]['keywords'])})" if sn.get("block") else ("🟡뉴스주의" if sn.get("level")=="주의" else (f"🟢호재참고({sn['pos_hits'][0]['keywords'][0]})" if sn.get("level")=="우호" and sn.get("pos_hits") else "뉴스정상"))
                 calc=_rp_size(float(PORTFOLIO_CAPITAL),0.5,float(x.get("current",0)),float(x.get("stop",0)),0.35,2.0,15.0,0.0,3.0,float(x.get("target1",0)))
                 qty=calc.get("qty",0) if calc.get("ok") else 0
-                lines.append(f" - {x.get('name')}({x.get('code')}): 현재 {won(x.get('current'))} / 손절 {won(x.get('stop'))} / 목표 {won(x.get('target1'))} / 권장 {qty}주")
+                lines.append(f" - {x.get('name')}({x.get('code')}): {won(x.get('current'))} / 손절 {won(x.get('stop'))} / 권장 {qty}주 [{ntag}]")
         else:
-            w_txt=f"1위 {win.get('name')}({won(win.get('current'))}·{win.get('status')})" if win else "후보 없음"
+            if win:
+                sn=_fetch_stock_news_risk(win.get("code",""))
+                if sn.get("block"):stock_block=True
+                ntag="⛔악재감지" if sn.get("block") else ("🟡주의" if sn.get("level")=="주의" else ("🟢호재참고" if sn.get("level")=="우호" else "뉴스정상"))
+                w_txt=f"1위 {win.get('name')}({won(win.get('current'))}·{win.get('status')}·{ntag})"
+            else:
+                w_txt="후보 없음"
             lines.append(f"3. 오늘 매수: 골인 0종목(관망) · {w_txt}")
     else:
         lines.append("3. 오늘 매수: 오늘 후보 스캔 미실행")
@@ -10293,8 +10406,12 @@ def _build_kakao_daily_report():
         lines.append("4. 종가베팅: 15:20 이후 확인 예정")
     # 5. 한 줄 결론
     has_buy=bool(isinstance(disc,dict) and disc.get("version")==DISCOVERY_VERSION and (disc.get("final") or []))
-    if has_buy:
-        lines.append("5. 결론: 최종 후보 진입 조건(선호상한·수량) 확인 후 대응하세요.")
+    if macro_block:
+        lines.append("5. 결론: ⚠️ 간밤 미국장 또는 시황 충격 감지! 오늘은 신규 매수를 보류하세요.")
+    elif has_buy and stock_block:
+        lines.append("5. 결론: ⛔ 후보 종목에 치명 악재 뉴스가 감지되어 신규 매수를 보류합니다.")
+    elif has_buy:
+        lines.append("5. 결론: 뉴스·거시 위험 통과. 최종 후보 진입 조건(선호상한·수량) 확인 후 대응하세요.")
     else:
         lines.append("5. 결론: 신규 매수 없이 기존 보유주 손절선만 지키세요.")
     return "\n".join(lines)
@@ -10313,9 +10430,30 @@ def _send_kakao_to_me(text):
 
 def _render_kakao_daily_report():
     msg=_build_kakao_daily_report()
-    with st.expander("📱 카카오톡 일일 요약 보고 (매일 10줄 확인)",expanded=True):
-        st.caption("오른쪽 위 복사 아이콘을 눌러 카카오톡에 바로 붙여넣으세요. KAKAO_ACCESS_TOKEN을 등록하면 원클릭 전송도 가능합니다.")
+    us=_fetch_us_market_brief();mnews=_fetch_market_news_risk()
+    with st.expander("📱 카카오톡 일일 요약 보고 (미국시장·뉴스 포함)",expanded=True):
+        st.caption("뉴스·미국 증시는 매수 가산점이 아니라 '매수 보류 브레이크'로만 작동합니다. 오른쪽 위 복사 아이콘을 눌러 카톡에 붙여넣으세요.")
         st.code(msg,language=None)
+        if us.get("block") or mnews.get("block"):
+            st.error("🚨 거시/뉴스 위험 경고: 간밤 미국장 급락 또는 시장 충격 뉴스가 감지되었습니다. 차트가 좋아도 오늘 신규 매수는 보류하세요.")
+        elif us.get("level")=="주의" or mnews.get("level")=="주의":
+            st.warning("🟡 시장 변동성 주의: 미국장 약세 또는 거시 경계 뉴스가 있습니다. 보수적으로 대응하세요.")
+        with st.expander("🌐 간밤 미국 지수 · 시황/종목 뉴스 근거 보기",expanded=False):
+            st.write("**전일 미국 지수:**",us.get("summary","조회 실패"))
+            if mnews.get("high_hits"):
+                st.write("**고위험 시황 뉴스:**")
+                for h in mnews["high_hits"]:st.write(f"- [{','.join(h['keywords'])}] {h['title']}")
+            if mnews.get("titles"):
+                st.write("**주요 시황 헤드라인:**")
+                for t in mnews["titles"][:5]:st.write(f"- {t}")
+            disc=_vg_read(DISCOVERY_RESULT)
+            win=disc.get("winner") if isinstance(disc,dict) else None
+            if win:
+                sn=_fetch_stock_news_risk(win.get("code",""))
+                st.write(f"**1위 {win.get('name')} 최근 뉴스 ({sn.get('level')}):**")
+                if sn.get("pos_hits"):
+                    st.caption("🟢 호재 참고(매수 가산점 아님 · 차트 조건 통과 시에만 참고): "+", ".join(h["keywords"][0] for h in sn["pos_hits"][:3]))
+                for t in sn.get("titles",[])[:5]:st.write(f"- {t}")
         if _secret("KAKAO_ACCESS_TOKEN"):
             if st.button("💬 내 카카오톡으로 지금 보내기",key="kakao_send_me_v43"):
                 ok,res_msg=_send_kakao_to_me(msg)
