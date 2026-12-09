@@ -9923,7 +9923,7 @@ def _run_core_exit_lab():
     result={"version":CORE_EXIT_VERSION,"updated_at":now_kst().strftime("%Y-%m-%d %H:%M"),"stocks":len(set(used)),"split_date":str(split.date()),"summary":summary,"winner":winner,"confirmation":confirm,"baseline":base,"verdict":f"채택 후보 · {winner['매도법']}" if passed else "채택 보류 · 실전 2R 매도 유지","trades":rows,"rules":["매수종목·진입일·진입가·B저점은 실전 _gate_replay_trades 기준으로 세 방식 모두 동일","모든 방식은 B저점 초기손절 유지 (최대 보유 20거래일 동일)","실전 기준은 B손절·실제 매수가 기준 2R 전량익절·20거래일 종가청산","PSAR 표준값 0.02·0.02·0.20 · 1R 도달 뒤에만 활성화","하이킨아시는 실제 가격이 아닌 신호로만 사용","HA 복합형은 1R 절반익절 후 HA 2음봉과 PSAR 이탈이 동시에 확정되면 다음 날 시가 매도","왕복비용 0.35%·최대 20거래일","시간순 60% 개발·40% 독립확인","독립확인 30건 이상·손익비 1 초과·기존 대비 손익비 개선·최대손실 비악화 때만 채택"]}
     _vg_write(CORE_EXIT_RESULT,result);return result
 
-ENTRY_HOLD_VERSION="ENTRY_HOLD_LAB_V1_20261209"
+ENTRY_HOLD_VERSION="ENTRY_HOLD_LAB_V2_20261209"
 ENTRY_HOLD_RESULT=Path("data")/"core_exit_lab"/"entry_hold_lab_v1.json"
 
 def _fetch_yahoo_5y_series(sym):
@@ -9941,7 +9941,9 @@ def _fetch_yahoo_5y_series(sym):
         if not rows:return pd.DataFrame()
         df=pd.DataFrame(rows).drop_duplicates("date").sort_values("date").reset_index(drop=True)
         df["ret"]=df["close"].pct_change()*100
+        df["ma20"]=df["close"].rolling(20).mean()
         df["ma60"]=df["close"].rolling(60).mean()
+        df["strong"]=((df["close"]>df["ma20"])&(df["close"]>df["ma60"])&(df["ma20"]>df["ma20"].shift(5))).astype(int)
         return df
     except Exception:
         return pd.DataFrame()
@@ -9988,15 +9990,18 @@ def _run_entry_hold_lab():
             for p in root.glob("*.csv"):
                 if p.stem not in paths or p.stat().st_size>paths[p.stem].stat().st_size:paths[p.stem]=p
     ks11=_fetch_yahoo_5y_series("^KS11")
+    kq11=_fetch_yahoo_5y_series("^KQ11")
     ixic=_fetch_yahoo_5y_series("^IXIC")
     sox=_fetch_yahoo_5y_series("^SOX")
     ks_s=pd.Series((ks11["close"]>ks11["ma60"]).astype(int).to_numpy(),index=ks11["date"]) if not ks11.empty else None
+    ks_str=pd.Series(ks11["strong"].to_numpy(),index=ks11["date"]) if not ks11.empty else None
+    kq_str=pd.Series(kq11["strong"].to_numpy(),index=kq11["date"]) if not kq11.empty else None
     ix_s=pd.Series(ixic["ret"].to_numpy(),index=ixic["date"]) if not ixic.empty else None
     sx_s=pd.Series(sox["ret"].to_numpy(),index=sox["date"]) if not sox.empty else None
 
     hold_modes=("기존 2R·20일","일괄 7일(B손절·2R·7일)","일괄 10일(B손절·2R·10일)","조건부 7일(7일째 +1R미만 컷)","조건부 5일(5일째 본전이하 컷)")
-    hold_rows=[];base_signals=[];used=[]
-    bar=st.progress(0,text=f"진입필터·보유일 종합 검증 0/{len(paths)}")
+    hold_rows=[];base_signals=[];combo_signals=[];used=[]
+    bar=st.progress(0,text=f"약세장 방어 · 보유일 종합 검증 0/{len(paths)}")
     for n,(code,p) in enumerate(sorted(paths.items()),1):
         try:
             h=pd.read_csv(p,parse_dates=["date"])
@@ -10013,24 +10018,32 @@ def _run_entry_hold_lab():
                 if ks_s is not None:
                     v=ks_s.asof(sd)
                     if pd.notna(v):ks_ok=bool(int(v)==1)
+                mkt_strong=True
+                if ks_str is not None and kq_str is not None:
+                    v1=ks_str.asof(sd);v2=kq_str.asof(sd)
+                    if pd.notna(v1) and pd.notna(v2):mkt_strong=bool(int(v1)==1 and int(v2)==1)
                 us_ok=True
                 try:
                     ix_v=ix_s.asof(sd) if ix_s is not None else np.nan
                     sx_v=sx_s.asof(sd) if sx_s is not None else np.nan
                     if (pd.notna(ix_v) and float(ix_v)<=-2.0) or (pd.notna(sx_v) and float(sx_v)<=-3.0):us_ok=False
                 except Exception:pass
-                s["ks_ok"]=ks_ok;s["us_ok"]=us_ok
+                s["ks_ok"]=ks_ok;s["mkt_strong"]=mkt_strong;s["us_ok"]=us_ok
                 t_base=_lab_hold_exit_trade(z,ei,entry,stop,"기존 2R·20일")
+                t_c7=_lab_hold_exit_trade(z,ei,entry,stop,"조건부 7일(7일째 +1R미만 컷)")
                 if t_base:
                     s_copy=dict(s);s_copy.update({"순수익":t_base["순수익"],"보유일":t_base["보유일"],"진입일":s["entry_date"]})
                     base_signals.append(s_copy)
+                if t_c7:
+                    sc=dict(s);sc.update({"순수익":t_c7["순수익"],"보유일":t_c7["보유일"],"진입일":s["entry_date"]})
+                    combo_signals.append(sc)
                 for hm in hold_modes:
                     th=_lab_hold_exit_trade(z,ei,entry,stop,hm)
                     if th:
                         th.update({"보유방식":hm,"진입일":s["entry_date"],"종목코드":str(code).zfill(6)})
                         hold_rows.append(th)
         except Exception:pass
-        if n%10==0 or n==len(paths):bar.progress(n/max(1,len(paths)),text=f"진입필터·보유일 종합 검증 {n}/{len(paths)}")
+        if n%10==0 or n==len(paths):bar.progress(n/max(1,len(paths)),text=f"약세장 방어 · 보유일 종합 검증 {n}/{len(paths)}")
     bar.empty()
     dates=sorted({pd.Timestamp(x["진입일"]) for x in base_signals})
     split=dates[max(0,min(len(dates)-1,int(len(dates)*.6)-1))] if dates else pd.Timestamp("2099-12-31")
@@ -10051,30 +10064,48 @@ def _run_entry_hold_lab():
             if fn(t):
                 r=dict(t);r["진입필터"]=fname;filter_rows.append(r)
 
+    combo_defs=[
+        ("A. 기본 (실전 2R·20일)",base_signals,lambda t:True),
+        ("B. 승자결합 (지수60일선+미국제외+조건부7일)",combo_signals,lambda t:bool(t.get("ks_ok",True) and t.get("us_ok",True))),
+        ("C. 강한시장 (코스피·코스닥 20·60상승·20일)",base_signals,lambda t:bool(t.get("mkt_strong",True))),
+        ("D. 강한시장 + 미국제외 + 조건부7일",combo_signals,lambda t:bool(t.get("mkt_strong",True) and t.get("us_ok",True))),
+        ("E. 120고점 -20%이내 + 60일선+1%↑(20일)",base_signals,lambda t:t.get("from_high120",-99)>=-20.0 and t.get("ma60_slope",-99)>=1.0),
+        ("F. 강한시장 + 120고점-20%이내 + 조건부7일",combo_signals,lambda t:bool(t.get("mkt_strong",True)) and t.get("from_high120",-99)>=-20.0),
+        ("G. 상승저점(B≥A+3%) + 지수60일선 + 조건부7일",combo_signals,lambda t:t.get("B_over_A",0)>=1.03 and bool(t.get("ks_ok",True))),
+    ]
+    combo_rows=[]
+    for cname,src_list,fn in combo_defs:
+        for t in src_list:
+            if fn(t):
+                r=dict(t);r["개선조합"]=cname;combo_rows.append(r)
+
     periods=(f"개발 60% (~{split.date()})",f"독립확인 40% ({split.date()} 이후)")
     filter_summary=[_lab_summarize_rows(filter_rows,"진입필터",fname,p,split) for fname,_ in filter_defs for p in periods]
     hold_summary=[_lab_summarize_rows(hold_rows,"보유방식",hm,p,split) for hm in hold_modes for p in periods]
+    combo_summary=[_lab_summarize_rows(combo_rows,"개선조합",cname,p,split) for cname,_,_ in combo_defs for p in periods]
 
     res={"version":ENTRY_HOLD_VERSION,"updated_at":now_kst().strftime("%Y-%m-%d %H:%M"),"stocks":len(set(used)),"base_trades":len(base_signals),
-         "split_date":str(split.date()),"ks_ok_loaded":not ks11.empty,"us_ok_loaded":not (ixic.empty and sox.empty),
-         "filter_summary":filter_summary,"hold_summary":hold_summary}
+         "split_date":str(split.date()),"ks_ok_loaded":not ks11.empty,"kq_ok_loaded":not kq11.empty,"us_ok_loaded":not (ixic.empty and sox.empty),
+         "filter_summary":filter_summary,"hold_summary":hold_summary,"combo_summary":combo_summary}
     _vg_write(ENTRY_HOLD_RESULT,res);return res
 
 def _render_entry_hold_lab():
-    st.header("🔬 진입필터 · 보유일 종합 검증")
-    st.caption("이미 수집된 5년 일봉 데이터로 ① 개발 구간 손실을 막아주는 진입/선행 필터와 ② 7일·조건부 컷 등 보유일 단축 효과를 한 번에 비교합니다. 실전 매매 기준은 자동 변경되지 않습니다.")
-    if st.button("진입필터·보유일 종합 비교 실행",type="primary",key="entry_hold_lab_run_v1"):
-        with st.spinner("5년 캐시 데이터로 진입 필터 8종과 보유일 5종을 동시에 검증 중입니다..."):
+    st.header("🔬 진입필터 · 보유일 · 약세장 방어 종합 검증")
+    st.caption("이미 수집된 5년 일봉 데이터로 진입 필터, 보유일 단축, 약세장 방어 결합 조합을 한 번에 비교합니다. 실전 매매 기준은 자동 변경되지 않습니다.")
+    if st.button("진입필터·보유일·약세장방어 비교 실행",type="primary",key="entry_hold_lab_run_v1"):
+        with st.spinner("5년 캐시 데이터로 약세장 방어 개선 조합까지 검증 중입니다..."):
             _run_entry_hold_lab()
         st.rerun()
     r=_vg_read(ENTRY_HOLD_RESULT)
     if not isinstance(r,dict) or r.get("version")!=ENTRY_HOLD_VERSION:
-        st.info("위 버튼을 누르면 방금 수집된 5년 일봉으로 진입 필터·보유일 결과를 한 번에 계산합니다.")
+        st.info("위 버튼을 누르면 약세장 방어 개선 조합까지 한 번에 계산합니다.")
         return
-    st.caption(f"검증 종목 {r.get('stocks',0)}개 · 기본 신호 {r.get('base_trades',0)}건 · 분할일 {r.get('split_date','-')} · 지수({ '연결' if r.get('ks_ok_loaded') else '미연결' }) · 미국장({ '연결' if r.get('us_ok_loaded') else '미연결' }) · {r.get('updated_at','')}")
-    st.markdown("#### 1) 진입 필터 · 준선행 지표 비교 (동일 B손절·2R·20일 기준)")
+    st.caption(f"검증 종목 {r.get('stocks',0)}개 · 기본 신호 {r.get('base_trades',0)}건 · 분할일 {r.get('split_date','-')} · 코스피({ '연결' if r.get('ks_ok_loaded') else '미연결' }) · 코스닥({ '연결' if r.get('kq_ok_loaded') else '미연결' }) · 미국장({ '연결' if r.get('us_ok_loaded') else '미연결' }) · {r.get('updated_at','')}")
+    st.markdown("#### 1) 약세장 방어 · 승자 결합 개선 테스트 (핵심)")
+    st.dataframe(pd.DataFrame(r.get("combo_summary",[])),use_container_width=True,hide_index=True)
+    st.markdown("#### 2) 개별 진입 필터 비교 (동일 B손절·2R·20일 기준)")
     st.dataframe(pd.DataFrame(r.get("filter_summary",[])),use_container_width=True,hide_index=True)
-    st.markdown(f"#### 2) 보유일 단축 비교 (동일 실전 진입 {r.get('base_trades',0)}건 기준)")
+    st.markdown(f"#### 3) 보유일 단축 비교 (동일 실전 진입 {r.get('base_trades',0)}건 기준)")
     st.dataframe(pd.DataFrame(r.get("hold_summary",[])),use_container_width=True,hide_index=True)
 
 def _render_core_exit_lab():
