@@ -8580,11 +8580,28 @@ def _gate_market_regimes():
         except Exception:pass
     return out
 
+@st.cache_data(ttl=600,show_spinner=False)
+def _fetch_kr_index_60ma_live(market):
+    sym={"KOSPI":"^KS11","KOSDAQ":"^KQ11"}.get(str(market).upper())
+    if not sym:return -1
+    try:
+        r=requests.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}?range=6mo&interval=1d",headers={"User-Agent":"Mozilla/5.0"},timeout=6)
+        if r.status_code!=200:return -1
+        res=(r.json().get("chart",{}).get("result") or [{}])[0]
+        cl=((res.get("indicators") or {}).get("quote") or [{}])[0].get("close") or []
+        vals=[float(c) for c in cl if c is not None]
+        if len(vals)<60:return -1
+        ma60=sum(vals[-60:])/60.0
+        return 1 if vals[-1]>ma60 else 0
+    except Exception:
+        return -1
+
 def _gate_mkt_now(market,mk=None):
     try:
         mk=mk if mk is not None else _gate_market_regimes();s=mk.get(market)
-        return int(s.iloc[-1]) if s is not None and len(s) else -1
-    except Exception:return -1
+        if s is not None and len(s):return int(s.iloc[-1])
+    except Exception:pass
+    return _fetch_kr_index_60ma_live(market)
 
 def _gate_replay_trades(h,code,market="",mk=None,wide=False):
     """_entry_gate를 날짜별로 그대로 재현. 신호는 당일 종가, 진입은 다음날 시가(추격상한 초과·손절 아래 시작은 제외)."""
@@ -10546,14 +10563,17 @@ def _build_kakao_daily_report():
     lines.append(f"0. 미국·뉴스: {us.get('summary','조회실패')} [{us_tag}] / 시황 [{news_tag}]")
     if mnews.get("high_hits"):
         lines.append(f"   - 주요이슈: {mnews['high_hits'][0]['title'][:42]}")
-    # 1. 국내 시장 상태
+    # 1. 국내 시장 상태 (코스피 60일선 아래면 약세장 방어 브레이크)
+    k_val=-1;q_val=-1
     try:
         mk=_gate_market_regimes()
-        k_txt=_mkt_text(_gate_mkt_now("KOSPI",mk))
-        q_txt=_mkt_text(_gate_mkt_now("KOSDAQ",mk))
-        lines.append(f"1. 국내시장: KOSPI {k_txt} / KOSDAQ {q_txt}")
+        k_val=_gate_mkt_now("KOSPI",mk);q_val=_gate_mkt_now("KOSDAQ",mk)
+        k_txt=_mkt_text(k_val);q_txt=_mkt_text(q_val)
+        k_tag=" [⚠️매수보류]" if k_val==0 else (" [🟢우호]" if k_val==1 else "")
+        lines.append(f"1. 국내시장: KOSPI {k_txt}{k_tag} / KOSDAQ {q_txt}")
     except Exception:
         lines.append("1. 국내시장: 확인불가")
+    kospi_below=(k_val==0)
     # 2. 보유주 경고
     try:
         saved=_vg_read(CAMPAIGN_DIR/"portfolio_today.json")
@@ -10606,14 +10626,15 @@ def _build_kakao_daily_report():
         lines.append("4. 종가베팅: 15:20 이후 확인 예정")
     # 5. 한 줄 결론
     has_buy=bool(isinstance(disc,dict) and disc.get("version")==DISCOVERY_VERSION and (disc.get("final") or []))
-    if macro_block:
-        lines.append("5. 결론: ⚠️ 간밤 미국장 또는 시황 충격 감지! 오늘은 신규 매수를 보류하세요.")
+    if macro_block or kospi_below:
+        why="코스피 60일선 아래" if kospi_below and not macro_block else "간밤 미국장·시황 충격"
+        lines.append(f"5. 결론: ⚠️ {why} 감지! 5년 검증 방어 기준에 따라 오늘은 신규 매수를 보류하세요.")
     elif has_buy and stock_block:
         lines.append("5. 결론: ⛔ 후보 종목에 치명 악재 뉴스가 감지되어 신규 매수를 보류합니다.")
     elif has_buy:
-        lines.append("5. 결론: 뉴스·거시 위험 통과. 최종 후보 진입 조건(선호상한·수량) 확인 후 대응하세요.")
+        lines.append("5. 결론: 시장·뉴스 통과. 진입 시 B손절·2R익절·조건부 7일컷(7일째 +1R미달 정리)으로 대응하세요.")
     else:
-        lines.append("5. 결론: 신규 매수 없이 기존 보유주 손절선만 지키세요.")
+        lines.append("5. 결론: 신규 매수 없이 기존 보유주 B손절선·7일째(+1R미달) 기준만 지키세요.")
     return "\n".join(lines)
 
 def _send_kakao_to_me(text):
@@ -10634,10 +10655,14 @@ def _render_kakao_daily_report():
     with st.expander("📱 카카오톡 일일 요약 보고 (미국시장·뉴스 포함)",expanded=True):
         st.caption("뉴스·미국 증시는 매수 가산점이 아니라 '매수 보류 브레이크'로만 작동합니다. 오른쪽 위 복사 아이콘을 눌러 카톡에 붙여넣으세요.")
         st.code(msg,language=None)
+        k_live=_gate_mkt_now("KOSPI")
+        if k_live==0:
+            st.error("🚨 코스피 60일선 아래 (5년 검증 약세장 방어 브레이크): 지수가 60일선 아래이므로 오늘 신규 매수는 보류하세요.")
         if us.get("block") or mnews.get("block"):
             st.error("🚨 거시/뉴스 위험 경고: 간밤 미국장 급락 또는 시장 충격 뉴스가 감지되었습니다. 차트가 좋아도 오늘 신규 매수는 보류하세요.")
         elif us.get("level")=="주의" or mnews.get("level")=="주의":
             st.warning("🟡 시장 변동성 주의: 미국장 약세 또는 거시 경계 뉴스가 있습니다. 보수적으로 대응하세요.")
+        st.caption("📌 5년 검증 보유 기준: B저점 손절 · 2R 익절 · **조건부 7일 컷**(매수 후 7거래일째 +1R 미만 시 정리 검토)")
         with st.expander("🌐 간밤 미국 지수 · 시황/종목 뉴스 근거 보기",expanded=False):
             st.write("**전일 미국 지수:**",us.get("summary","조회 실패"))
             if mnews.get("high_hits"):
