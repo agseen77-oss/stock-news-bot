@@ -1,0 +1,52 @@
+name: Stock Compass Telegram Alert
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "실행 모드 (daily 또는 intraday)"
+        required: true
+        default: "daily"
+        type: choice
+        options:
+          - daily
+          - intraday
+  schedule:
+    # 08:40 KST (월~금) = 23:40 UTC (일~목)
+    - cron: "40 23 * * 0-4"
+    # 15:20 KST (월~금) = 06:20 UTC (월~금)
+    - cron: "20 6 * * 1-5"
+    # 장중 10:00~14:00 KST 매시 정각 (월~금) = 01:00~05:00 UTC (월~금)
+    - cron: "0 1-5 * * 1-5"
+
+jobs:
+  alert:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install requests
+
+      - name: Run alert worker
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          KIS_APP_KEY: ${{ secrets.KIS_APP_KEY }}
+          KIS_APP_SECRET: ${{ secrets.KIS_APP_SECRET }}
+          KIS_PAPER: ${{ secrets.KIS_PAPER }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            MODE="${{ inputs.mode }}"
+          elif [ "${{ github.event.schedule }}" = "0 1-5 * * 1-5" ]; then
+            MODE="intraday"
+          else
+            MODE="daily"
+          fi
+          python alert_worker.py --mode "$MODE"
