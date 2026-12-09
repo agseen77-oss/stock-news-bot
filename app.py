@@ -9923,6 +9923,160 @@ def _run_core_exit_lab():
     result={"version":CORE_EXIT_VERSION,"updated_at":now_kst().strftime("%Y-%m-%d %H:%M"),"stocks":len(set(used)),"split_date":str(split.date()),"summary":summary,"winner":winner,"confirmation":confirm,"baseline":base,"verdict":f"채택 후보 · {winner['매도법']}" if passed else "채택 보류 · 실전 2R 매도 유지","trades":rows,"rules":["매수종목·진입일·진입가·B저점은 실전 _gate_replay_trades 기준으로 세 방식 모두 동일","모든 방식은 B저점 초기손절 유지 (최대 보유 20거래일 동일)","실전 기준은 B손절·실제 매수가 기준 2R 전량익절·20거래일 종가청산","PSAR 표준값 0.02·0.02·0.20 · 1R 도달 뒤에만 활성화","하이킨아시는 실제 가격이 아닌 신호로만 사용","HA 복합형은 1R 절반익절 후 HA 2음봉과 PSAR 이탈이 동시에 확정되면 다음 날 시가 매도","왕복비용 0.35%·최대 20거래일","시간순 60% 개발·40% 독립확인","독립확인 30건 이상·손익비 1 초과·기존 대비 손익비 개선·최대손실 비악화 때만 채택"]}
     _vg_write(CORE_EXIT_RESULT,result);return result
 
+ENTRY_HOLD_VERSION="ENTRY_HOLD_LAB_V1_20261209"
+ENTRY_HOLD_RESULT=CORE_EXIT_DIR/"entry_hold_lab_v1.json"
+
+def _fetch_yahoo_5y_series(sym):
+    try:
+        u=f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}?range=5y&interval=1d"
+        r=requests.get(u,headers={"User-Agent":"Mozilla/5.0"},timeout=10)
+        if r.status_code!=200:return pd.DataFrame()
+        res=(r.json().get("chart",{}).get("result") or [{}])[0]
+        ts=res.get("timestamp") or []
+        cl=((res.get("indicators") or {}).get("quote") or [{}])[0].get("close") or []
+        rows=[]
+        for t,c in zip(ts,cl):
+            if t is not None and c is not None:
+                rows.append({"date":pd.to_datetime(t,unit="s",utc=True).tz_convert("Asia/Seoul").tz_localize(None).normalize(),"close":float(c)})
+        if not rows:return pd.DataFrame()
+        df=pd.DataFrame(rows).drop_duplicates("date").sort_values("date").reset_index(drop=True)
+        df["ret"]=df["close"].pct_change()*100
+        df["ma60"]=df["close"].rolling(60).mean()
+        return df
+    except Exception:
+        return pd.DataFrame()
+
+def _lab_hold_exit_trade(z,ei,entry,stop,hold_mode):
+    risk=entry-stop
+    if risk<=0:return None
+    target_2r=float(krx_ceil_price(entry+2*risk))
+    max_hold=7 if hold_mode=="일괄 7일(B손절·2R·7일)" else (10 if hold_mode=="일괄 10일(B손절·2R·10일)" else GATE_HOLD)
+    peak=entry;trough=entry;exit_i=None;exit_price=None;reason=""
+    last=min(len(z)-1,ei+max_hold-1)
+    for j in range(ei,last+1):
+        o,hi,lo,c=map(float,(z.open.iat[j],z.high.iat[j],z.low.iat[j],z.close.iat[j]))
+        peak=max(peak,hi);trough=min(trough,lo)
+        if o<=stop:exit_i=j;exit_price=o;reason="B저점 갭손절";break
+        if lo<=stop:exit_i=j;exit_price=stop;reason="B저점 손절";break
+        if hi>=target_2r:exit_i=j;exit_price=max(target_2r,o);reason="2R 전량익절";break
+        held=j-ei+1
+        if hold_mode=="조건부 7일(7일째 +1R미만 컷)" and held==7 and c<entry+risk:
+            exit_i=j;exit_price=c;reason="7일 +1R미달 컷";break
+        if hold_mode=="조건부 5일(5일째 본전이하 컷)" and held==5 and c<=entry:
+            exit_i=j;exit_price=c;reason="5일 본전이하 컷";break
+    if exit_i is None:
+        exit_i=last;exit_price=float(z.close.iat[last]);reason=f"{max_hold}일 종가청산"
+    net=(exit_price/entry-1)*100-CORE_EXIT_COST
+    return {"순수익":float(net),"최대상승":float((peak/entry-1)*100),"최대하락":float((trough/entry-1)*100),"보유일":int(exit_i-ei),"청산사유":reason}
+
+def _lab_summarize_rows(rows,key_col,name,period,split):
+    q=pd.DataFrame([x for x in rows if x[key_col]==name])
+    if not q.empty:
+        dt=pd.to_datetime(q["진입일"])
+        q=q[dt<=split] if period.startswith("개발") else q[dt>split]
+    if q.empty:
+        return {key_col:name,"구간":period,"거래":0,"승률":None,"평균수익":None,"중앙값":None,"손익비":None,"최대손실":None,"평균보유일":None,"판정":"표본없음"}
+    wins=q[q["순수익"]>0];loss=q[q["순수익"]<=0]
+    pf=float(wins["순수익"].sum()/abs(loss["순수익"].sum())) if len(loss) and loss["순수익"].sum()!=0 else 99.0
+    note="표본부족(<30)" if len(q)<30 else ("플러스" if q["순수익"].mean()>0 and pf>1 else "부진")
+    return {key_col:name,"구간":period,"거래":len(q),"승률":round((q["순수익"]>0).mean()*100,1),"평균수익":round(q["순수익"].mean(),2),"중앙값":round(q["순수익"].median(),2),"손익비":round(pf,2),"최대손실":round(q["순수익"].min(),2),"평균보유일":round(q["보유일"].mean(),1),"판정":note}
+
+def _run_entry_hold_lab():
+    paths={}
+    for root in (TM_V4_DAILY_DIR,DAILY_CACHE_DIR):
+        if root.exists():
+            for p in root.glob("*.csv"):
+                if p.stem not in paths or p.stat().st_size>paths[p.stem].stat().st_size:paths[p.stem]=p
+    ks11=_fetch_yahoo_5y_series("^KS11")
+    ixic=_fetch_yahoo_5y_series("^IXIC")
+    sox=_fetch_yahoo_5y_series("^SOX")
+    ks_s=pd.Series((ks11["close"]>ks11["ma60"]).astype(int).to_numpy(),index=ks11["date"]) if not ks11.empty else None
+    ix_s=pd.Series(ixic["ret"].to_numpy(),index=ixic["date"]) if not ixic.empty else None
+    sx_s=pd.Series(sox["ret"].to_numpy(),index=sox["date"]) if not sox.empty else None
+
+    hold_modes=("기존 2R·20일","일괄 7일(B손절·2R·7일)","일괄 10일(B손절·2R·10일)","조건부 7일(7일째 +1R미만 컷)","조건부 5일(5일째 본전이하 컷)")
+    hold_rows=[];base_signals=[];used=[]
+    bar=st.progress(0,text=f"진입필터·보유일 종합 검증 0/{len(paths)}")
+    for n,(code,p) in enumerate(sorted(paths.items()),1):
+        try:
+            h=pd.read_csv(p,parse_dates=["date"])
+            if len(h)<240:continue
+            z=_core_exit_prepare(h)
+            sigs=_gate_replay_trades(h,code,wide=True)
+            if len(z):used.append(code)
+            for s in sigs:
+                hits=z.index[z.date.eq(pd.Timestamp(s["entry_date"]))]
+                if not len(hits):continue
+                ei=int(hits[0]);entry=float(s["entry"]);stop=float(s["stop"])
+                sd=pd.Timestamp(s["signal_date"])
+                ks_ok=True
+                if ks_s is not None:
+                    v=ks_s.asof(sd)
+                    if pd.notna(v):ks_ok=bool(int(v)==1)
+                us_ok=True
+                try:
+                    ix_v=ix_s.asof(sd) if ix_s is not None else np.nan
+                    sx_v=sx_s.asof(sd) if sx_s is not None else np.nan
+                    if (pd.notna(ix_v) and float(ix_v)<=-2.0) or (pd.notna(sx_v) and float(sx_v)<=-3.0):us_ok=False
+                except Exception:pass
+                s["ks_ok"]=ks_ok;s["us_ok"]=us_ok
+                t_base=_lab_hold_exit_trade(z,ei,entry,stop,"기존 2R·20일")
+                if t_base:
+                    s_copy=dict(s);s_copy.update({"순수익":t_base["순수익"],"보유일":t_base["보유일"],"진입일":s["entry_date"]})
+                    base_signals.append(s_copy)
+                for hm in hold_modes:
+                    th=_lab_hold_exit_trade(z,ei,entry,stop,hm)
+                    if th:
+                        th.update({"보유방식":hm,"진입일":s["entry_date"],"종목코드":str(code).zfill(6)})
+                        hold_rows.append(th)
+        except Exception:pass
+        if n%10==0 or n==len(paths):bar.progress(n/max(1,len(paths)),text=f"진입필터·보유일 종합 검증 {n}/{len(paths)}")
+    bar.empty()
+    dates=sorted({pd.Timestamp(x["진입일"]) for x in base_signals})
+    split=dates[max(0,min(len(dates)-1,int(len(dates)*.6)-1))] if dates else pd.Timestamp("2099-12-31")
+
+    filter_defs=[
+        ("0. 기본(현재 실전 진입)",lambda t:True),
+        ("1. 지수 60일선 위만(^KS11)",lambda t:bool(t.get("ks_ok",True))),
+        ("2. 미국장 급락 다음날 제외",lambda t:bool(t.get("us_ok",True))),
+        ("3. 지수60일선 + 미국급락 제외",lambda t:bool(t.get("ks_ok",True) and t.get("us_ok",True))),
+        ("4. 응축(20일폭≤15%·거래량1.5배↑)",lambda t:t.get("range20_pct",999)<=15.0 and t.get("vol_ratio",0)>=1.5),
+        ("5. 손절폭 6%↓ + 거래량 1.5배↑",lambda t:t.get("risk_pct",99)<=6.0 and t.get("vol_ratio",0)>=1.5),
+        ("6. 정배열(20>60) + 종가상단 70%↑",lambda t:bool(t.get("ma_align")) and t.get("close_pos",0)>=0.7),
+        ("7. 엄격응축(accumulation20)",lambda t:bool(t.get("accumulation20"))),
+    ]
+    filter_rows=[]
+    for fname,fn in filter_defs:
+        for t in base_signals:
+            if fn(t):
+                r=dict(t);r["진입필터"]=fname;filter_rows.append(r)
+
+    periods=(f"개발 60% (~{split.date()})",f"독립확인 40% ({split.date()} 이후)")
+    filter_summary=[_lab_summarize_rows(filter_rows,"진입필터",fname,p,split) for fname,_ in filter_defs for p in periods]
+    hold_summary=[_lab_summarize_rows(hold_rows,"보유방식",hm,p,split) for hm in hold_modes for p in periods]
+
+    res={"version":ENTRY_HOLD_VERSION,"updated_at":now_kst().strftime("%Y-%m-%d %H:%M"),"stocks":len(set(used)),"base_trades":len(base_signals),
+         "split_date":str(split.date()),"ks_ok_loaded":not ks11.empty,"us_ok_loaded":not (ixic.empty and sox.empty),
+         "filter_summary":filter_summary,"hold_summary":hold_summary}
+    _vg_write(ENTRY_HOLD_RESULT,res);return res
+
+def _render_entry_hold_lab():
+    st.header("🔬 진입필터 · 보유일 종합 검증")
+    st.caption("이미 수집된 5년 일봉 데이터로 ① 개발 구간 손실을 막아주는 진입/선행 필터와 ② 7일·조건부 컷 등 보유일 단축 효과를 한 번에 비교합니다. 실전 매매 기준은 자동 변경되지 않습니다.")
+    if st.button("진입필터·보유일 종합 비교 실행",type="primary",key="entry_hold_lab_run_v1"):
+        with st.spinner("5년 캐시 데이터로 진입 필터 8종과 보유일 5종을 동시에 검증 중입니다..."):
+            _run_entry_hold_lab()
+        st.rerun()
+    r=_vg_read(ENTRY_HOLD_RESULT)
+    if not isinstance(r,dict) or r.get("version")!=ENTRY_HOLD_VERSION:
+        st.info("위 버튼을 누르면 방금 수집된 5년 일봉으로 진입 필터·보유일 결과를 한 번에 계산합니다.")
+        return
+    st.caption(f"검증 종목 {r.get('stocks',0)}개 · 기본 신호 {r.get('base_trades',0)}건 · 분할일 {r.get('split_date','-')} · 지수({ '연결' if r.get('ks_ok_loaded') else '미연결' }) · 미국장({ '연결' if r.get('us_ok_loaded') else '미연결' }) · {r.get('updated_at','')}")
+    st.markdown("#### 1) 진입 필터 · 준선행 지표 비교 (동일 B손절·2R·20일 기준)")
+    st.dataframe(pd.DataFrame(r.get("filter_summary",[])),use_container_width=True,hide_index=True)
+    st.markdown(f"#### 2) 보유일 단축 비교 (동일 실전 진입 {r.get('base_trades',0)}건 기준)")
+    st.dataframe(pd.DataFrame(r.get("hold_summary",[])),use_container_width=True,hide_index=True)
+
 def _render_core_exit_lab():
     import threading
     st.header("🧪 핵심 매도검증 · PSAR·하이킨아시")
@@ -10502,8 +10656,9 @@ elif main_view=="🛡️ 내 계좌 방어":
 else:
     st.markdown("### 전략 검증 · 실전과 분리")
     st.info("기존 매도법을 유지합니다. 데이터·날짜·진입조건을 통일한 독립검증 통과 전에는 PSAR·하이킨아시를 실전 적용하지 않습니다.")
-    lab_view=st.radio("연구 항목",["상대강도·다음날 연속성","PSAR·하이킨아시 매도"],horizontal=True,key="core_lab_view_v43r31")
+    lab_view=st.radio("연구 항목",["상대강도·다음날 연속성","PSAR·하이킨아시 매도","진입필터·보유일 종합"],horizontal=True,key="core_lab_view_v43r31")
     if lab_view=="상대강도·다음날 연속성":_render_rs_cont_validator()
+    elif lab_view=="진입필터·보유일 종합":_render_entry_hold_lab()
     else:_render_core_exit_lab()
 st.divider()
 with st.expander("✅ 적용 규칙과 검증 한계",expanded=False):
