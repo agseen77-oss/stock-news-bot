@@ -9924,7 +9924,7 @@ def _run_core_exit_lab():
     _vg_write(CORE_EXIT_RESULT,result);return result
 
 ENTRY_HOLD_VERSION="ENTRY_HOLD_LAB_V1_20261209"
-ENTRY_HOLD_RESULT=CORE_EXIT_DIR/"entry_hold_lab_v1.json"
+ENTRY_HOLD_RESULT=Path("data")/"core_exit_lab"/"entry_hold_lab_v1.json"
 
 def _fetch_yahoo_5y_series(sym):
     try:
