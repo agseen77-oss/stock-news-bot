@@ -7,7 +7,10 @@ from datetime import datetime, timezone, timedelta
 import requests
 
 KST = timezone(timedelta(hours=9))
-HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "Referer": "https://finance.naver.com/",
+}
 
 PORTFOLIO_HOLDINGS = [
     {"code": "006660", "name": "삼성공조", "kind": "개별주", "buy_date": "2026-09-10", "qty": 77, "avg": 12950},
@@ -113,8 +116,7 @@ def fetch_market_news_risk():
     try:
         r = requests.get("https://finance.naver.com/news/mainnews.naver", headers=HEADERS, timeout=6)
         titles = parse_naver_titles(r.content.decode("euc-kr", "ignore"))
-        high_hits = []
-        warn_hits = []
+        high_hits, warn_hits = [], []
         for t in titles:
             hk = [k for k in MACRO_HIGH_KEYWORDS if k in t]
             wk = [k for k in MACRO_WARN_KEYWORDS if k in t]
@@ -216,12 +218,33 @@ def get_kis_token():
         return None, app_key, app_secret
 
 
-def fetch_naver_daily_bars(code, pages=3):
-    """네이버 금융 일별 시세(최신순 -> 날짜 오름차순 반환). 한국 종목 정확 종가/장중가 기준."""
+def fetch_daily_bars(code, count=80):
+    """1순위: 네이버 차트 XML(fchart) -> 2순위: 네이버 sise_day -> 3순위: Yahoo Finance."""
     code = str(code).zfill(6)
     bars = []
+    # 1) Naver fchart XML
+    try:
+        r = requests.get(
+            f"https://fchart.stock.naver.com/sise.nhn?symbol={code}&timeframe=day&count={count}&requestType=0",
+            headers=HEADERS,
+            timeout=6,
+        )
+        if r.status_code == 200 and "<item" in r.text:
+            for data in re.findall(r'data="([^"]+)"', r.text):
+                parts = data.split("|")
+                if len(parts) >= 6:
+                    op, hi, lo, cl, vol = map(lambda v: _to_num(v), parts[1:6])
+                    if cl and op and hi and lo:
+                        bars.append({"date": parts[0], "open": op, "high": hi, "low": lo, "close": cl, "volume": vol or 0})
+            if bars:
+                return bars
+    except Exception as e:
+        print(f"[fchart err {code}] {type(e).__name__}")
+
+    # 2) Naver sise_day HTML fallback
+    pages = max(1, (count + 9) // 10)
     seen = set()
-    for page in range(1, pages + 1):
+    for page in range(1, min(pages, 8) + 1):
         try:
             r = requests.get(
                 f"https://finance.naver.com/item/sise_day.naver?code={code}&page={page}",
@@ -231,32 +254,49 @@ def fetch_naver_daily_bars(code, pages=3):
             if r.status_code != 200:
                 break
             text = r.content.decode("euc-kr", "ignore")
-            trs = re.findall(r"<tr[^>]*>(.*?)</tr>", text, re.S | re.I)
-            for tr in trs:
+            for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", text, re.S | re.I):
                 tds = [re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", x)).strip() for x in re.findall(r"<td[^>]*>(.*?)</td>", tr, re.S | re.I)]
                 if len(tds) >= 7 and re.search(r"\d{4}\.\d{2}\.\d{2}", tds[0]):
                     dt = tds[0]
                     if dt in seen:
                         continue
-                    cl = _to_num(tds[1])
-                    op = _to_num(tds[3])
-                    hi = _to_num(tds[4])
-                    lo = _to_num(tds[5])
-                    vol = _to_num(tds[6], 0)
+                    cl, op, hi, lo, vol = _to_num(tds[1]), _to_num(tds[3]), _to_num(tds[4]), _to_num(tds[5]), _to_num(tds[6], 0)
                     if cl and op and hi and lo:
                         seen.add(dt)
                         bars.append({"date": dt, "open": op, "high": hi, "low": lo, "close": cl, "volume": vol})
         except Exception:
             break
-    bars.sort(key=lambda x: x["date"])
-    return bars
+    if bars:
+        bars.sort(key=lambda x: x["date"])
+        return bars
+
+    # 3) Yahoo Finance fallback
+    for suffix in (".KS", ".KQ"):
+        try:
+            r = requests.get(
+                f"https://query1.finance.yahoo.com/v8/finance/chart/{code}{suffix}?range=6mo&interval=1d",
+                headers=HEADERS,
+                timeout=6,
+            )
+            if r.status_code == 200:
+                res = (r.json().get("chart", {}).get("result") or [{}])[0]
+                ts = res.get("timestamp") or []
+                q = ((res.get("indicators") or {}).get("quote") or [{}])[0]
+                ops, his, los, cls, vols = q.get("open") or [], q.get("high") or [], q.get("low") or [], q.get("close") or [], q.get("volume") or []
+                for t, o, h, l, c, v in zip(ts, ops, his, los, cls, vols):
+                    if None not in (t, o, h, l, c):
+                        bars.append({"date": str(t), "open": float(o), "high": float(h), "low": float(l), "close": float(c), "volume": float(v or 0)})
+                if bars:
+                    return bars
+        except Exception:
+            pass
+    return []
 
 
 def fetch_stock_snapshot(code, kis_ctx=None):
-    """네이버 일봉 우선(정확한 한국장 종가/20일선), KIS 키가 있으면 현재가 보강."""
     code = str(code).zfill(6)
     px, day_pct, above_ma20 = None, None, None
-    bars = fetch_naver_daily_bars(code, pages=3)
+    bars = fetch_daily_bars(code, count=30)
     if bars:
         px = bars[-1]["close"]
         if len(bars) >= 2 and bars[-2]["close"] > 0:
@@ -290,9 +330,40 @@ def fetch_stock_snapshot(code, kis_ctx=None):
 
 
 def fetch_naver_candidates():
-    """네이버 시가총액 상위(코스피 3p + 코스닥 2p) 중 실전 가격(1만~5만)·시총(5천억~5조)·흑자(PER>0, ROE>0) 종목 추출."""
+    """1순위: 네이버 모바일 시가총액 JSON API -> 2순위: sise_market_sum HTML."""
     cands = []
     seen = set()
+    # 1) Mobile JSON API (KOSPI + KOSDAQ)
+    for mkt in ("KOSPI", "KOSDAQ"):
+        for page in (1, 2):
+            try:
+                r = requests.get(
+                    f"https://m.stock.naver.com/api/stocks/marketValue/{mkt}?page={page}&pageSize=100",
+                    headers=HEADERS,
+                    timeout=6,
+                )
+                if r.status_code != 200:
+                    print(f"[m.stock {mkt} p{page}] status={r.status_code}")
+                    continue
+                for s in r.json().get("stocks") or []:
+                    code = str(s.get("itemCode") or "").zfill(6)
+                    name = str(s.get("stockName") or "").strip()
+                    if not code or code in seen:
+                        continue
+                    px = _to_num(s.get("closePrice"), 0)
+                    cap = _to_num(s.get("marketValue"), 0)  # 억원
+                    if 10000 <= px <= 50000 and 5000 <= cap <= 50000:
+                        if any(x in name for x in ("스팩", "ETN", "ETF", "리츠", "우B", "우C")) or name.endswith("우"):
+                            continue
+                        seen.add(code)
+                        cands.append({"code": code, "name": name, "price": px, "cap": cap, "roe": 5.0})
+            except Exception as e:
+                print(f"[m.stock err {mkt}] {type(e).__name__}")
+
+    if cands:
+        return cands[:60]
+
+    # 2) Fallback: PC sise_market_sum HTML
     for sosok, pages in ((0, 3), (1, 2)):
         for page in range(1, pages + 1):
             try:
@@ -312,10 +383,7 @@ def fetch_naver_candidates():
                     tds = [re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", x)).strip() for x in re.findall(r"<td[^>]*>(.*?)</td>", tr, re.S | re.I)]
                     if len(tds) < 12:
                         continue
-                    px = _to_num(tds[2], 0)
-                    cap = _to_num(tds[6], 0)  # 억원
-                    per = _to_num(tds[10], -1)
-                    roe = _to_num(tds[11], -1)
+                    px, cap, per, roe = _to_num(tds[2], 0), _to_num(tds[6], 0), _to_num(tds[10], -1), _to_num(tds[11], -1)
                     if 10000 <= px <= 50000 and 5000 <= cap <= 50000 and per > 0 and roe > 0:
                         if any(x in name for x in ("스팩", "ETN", "ETF", "리츠", "우B", "우C")) or name.endswith("우"):
                             continue
@@ -327,16 +395,13 @@ def fetch_naver_candidates():
 
 
 def scan_breakout_candidates(kis_ctx=None):
-    """시총·재무 통과 종목 대상 경량 A→B→돌파 + 수급·뉴스 스캔 (최대 2종목)."""
     pool = fetch_naver_candidates()
     hits = []
     for c in pool:
-        bars = fetch_naver_daily_bars(c["code"], pages=8)  # ~80거래일
+        bars = fetch_daily_bars(c["code"], count=80)
         if len(bars) < 65:
             continue
         cl = [b["close"] for b in bars]
-        hi = [b["high"] for b in bars]
-        lo = [b["low"] for b in bars]
         op = [b["open"] for b in bars]
         vol = [b["volume"] for b in bars]
 
@@ -348,7 +413,6 @@ def scan_breakout_candidates(kis_ctx=None):
         if not (cur > op[-1] and cur >= ma20 and cur >= ma60 and ma20 > ma20_prev5 and ma60 > ma60_prev5):
             continue
 
-        # 최근 60일 내 A(최저점) -> +8% 반등 -> 재조정 B저점 탐색
         win = bars[-60:-1]
         a_idx = min(range(len(win) - 10), key=lambda k: win[k]["low"], default=None)
         if a_idx is None:
@@ -381,16 +445,7 @@ def scan_breakout_candidates(kis_ctx=None):
             continue
         fl = fetch_stock_flow_streak(c["code"], kis_ctx)
         score = c["roe"] + (10 if fl.get("foreign_3d") else 0) + (10 if fl.get("inst_3d") else 0) + (5 if sn.get("pos_hits") else 0)
-        hits.append({
-            "code": c["code"],
-            "name": c["name"],
-            "price": cur,
-            "stop": b_low,
-            "target2r": cur + 2 * risk,
-            "sn": sn,
-            "fl": fl,
-            "score": score,
-        })
+        hits.append({"code": c["code"], "name": c["name"], "price": cur, "stop": b_low, "target2r": cur + 2 * risk, "sn": sn, "fl": fl, "score": score})
     hits.sort(key=lambda x: x["score"], reverse=True)
     return hits[:2], len(pool)
 
@@ -433,7 +488,7 @@ def run_daily():
 
     kis_ctx = get_kis_token()
     lead_hits = []
-    lines.append("2. 보유 7종목(네이버 정확시세·추세·수급):")
+    lines.append("2. 보유 7종목(추세·수급·공시):")
     for h in PORTFOLIO_HOLDINGS:
         snap = fetch_stock_snapshot(h["code"], kis_ctx)
         sn = fetch_stock_news_risk(h["code"])
@@ -465,16 +520,15 @@ def run_daily():
         tag_str = " " + " ".join(tags) if tags else ""
         lines.append(f" - {h['name']}: {px_txt}(전일 {dp_txt} / 평단 {avg_ret} · {ma20_txt}){tag_str}")
 
-    # 3. 신규 매수 후보 경량 스캔 (코스피 60일선 아래·미국장 충격이면 참고만 표시)
     cands, pool_n = scan_breakout_candidates(kis_ctx)
     blocked = bool(us.get("block") or mnews.get("block") or k_val == 0)
     if cands:
-        lines.append(f"3. 신규 돌파 후보(흑자 {pool_n}종목 중 {'참고용-매수보류' if blocked else '진입검토'}):")
+        lines.append(f"3. 신규 돌파 후보({pool_n}종목 중 {'참고용-매수보류' if blocked else '진입검토'}):")
         for x in cands:
             ftag = "🟢쌍끌이3일" if (x["fl"].get("foreign_3d") and x["fl"].get("inst_3d")) else ("🟢외인3일" if x["fl"].get("foreign_3d") else ("🟢기관3일" if x["fl"].get("inst_3d") else "수급보통"))
             lines.append(f" - {x['name']}({x['code']}): {int(round(x['price'])):,}원 / 손절 {int(round(x['stop'])):,}원 / 2R {int(round(x['target2r'])):,}원 [{ftag}]")
     else:
-        lines.append(f"3. 신규 돌파 후보(흑자 {pool_n}종목 스캔): 조건 충족 0종목")
+        lines.append(f"3. 신규 돌파 후보({pool_n}종목 스캔): 조건 충족 0종목")
 
     if lead_hits:
         lines.append("4. 준선행 포착(참고): " + ", ".join(lead_hits))
