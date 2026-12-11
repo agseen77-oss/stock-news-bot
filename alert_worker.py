@@ -1,9 +1,10 @@
 import os
 import re
+import math
 import json
 import html
 import argparse
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, date, timezone, timedelta
 import requests
 
 KST = timezone(timedelta(hours=9))
@@ -11,6 +12,8 @@ HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
     "Referer": "https://finance.naver.com/",
 }
+
+MAX_LOSS_PER_TRADE = 50000  # 1회 허용 손실 금액 (원)
 
 PORTFOLIO_HOLDINGS = [
     {"code": "006660", "name": "삼성공조", "kind": "개별주", "buy_date": "2026-09-10", "qty": 77, "avg": 12950},
@@ -39,6 +42,22 @@ def _to_num(s, default=None):
         return float(t) if t not in ("", "+", "-", ".") else default
     except Exception:
         return default
+
+
+def _norm_date_iso(raw_dt):
+    s = str(raw_dt or "").strip()
+    if re.fullmatch(r"\d{8}", s):
+        return f"{s[:4]}-{s[4:6]}-{s[6:8]}"
+    if re.fullmatch(r"\d{4}\.\d{2}\.\d{2}", s):
+        return s.replace(".", "-")
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        return s
+    if re.fullmatch(r"\d{9,12}", s):
+        try:
+            return datetime.fromtimestamp(int(s), KST).strftime("%Y-%m-%d")
+        except Exception:
+            pass
+    return s
 
 
 def fetch_us_market_brief():
@@ -157,6 +176,38 @@ def fetch_stock_news_risk(code):
         return {"ok": False, "level": "확인불가", "critical_hits": [], "warn_hits": [], "pos_hits": [], "block": False}
 
 
+def fetch_stock_fundamentals_naver(code):
+    """네이버 종목 페이지에서 PER·ROE 흑자 여부를 확인. 접근 차단 시 ok=False로 반환(오탈락 방지)."""
+    code = str(code).zfill(6)
+    try:
+        r = requests.get(f"https://finance.naver.com/item/main.naver?code={code}", headers=HEADERS, timeout=6)
+        if r.status_code != 200:
+            return {"ok": False, "profitable": None, "per": None, "roe": None}
+        text = r.content.decode("euc-kr", "ignore")
+        per_m = re.search(r'id="_per"[^>]*>([^<]+)<', text)
+        per = _to_num(per_m.group(1)) if per_m else None
+
+        roe = None
+        roe_row = re.search(r"ROE\([^)]*\).*?<tr[^>]*>(.*?)</tr>", text, re.S | re.I)
+        if not roe_row:
+            roe_row = re.search(r"<th[^>]*>\s*ROE[^<]*</th>(.*?)</tr>", text, re.S | re.I)
+        if roe_row:
+            nums = []
+            for td in re.findall(r"<td[^>]*>(.*?)</td>", roe_row.group(1), re.S | re.I):
+                val = _to_num(re.sub(r"<[^>]+>", "", td))
+                if val is not None:
+                    nums.append(val)
+            if nums:
+                roe = nums[-1]
+
+        if per is None and roe is None:
+            return {"ok": False, "profitable": None, "per": None, "roe": None}
+        profitable = ((per is None or per > 0) and (roe is None or roe > 0))
+        return {"ok": True, "profitable": profitable, "per": per, "roe": roe}
+    except Exception:
+        return {"ok": False, "profitable": None, "per": None, "roe": None}
+
+
 def fetch_stock_flow_streak(code, kis_ctx=None):
     code = str(code).zfill(6)
     tok, app_key, app_secret = kis_ctx or (None, None, None)
@@ -235,7 +286,7 @@ def fetch_daily_bars(code, count=80):
                 if len(parts) >= 6:
                     op, hi, lo, cl, vol = map(lambda v: _to_num(v), parts[1:6])
                     if cl and op and hi and lo:
-                        bars.append({"date": parts[0], "open": op, "high": hi, "low": lo, "close": cl, "volume": vol or 0})
+                        bars.append({"date": _norm_date_iso(parts[0]), "open": op, "high": hi, "low": lo, "close": cl, "volume": vol or 0})
             if bars:
                 return bars
     except Exception as e:
@@ -244,7 +295,7 @@ def fetch_daily_bars(code, count=80):
     # 2) Naver sise_day HTML fallback
     pages = max(1, (count + 9) // 10)
     seen = set()
-    for page in range(1, min(pages, 8) + 1):
+    for page in range(1, min(pages, 10) + 1):
         try:
             r = requests.get(
                 f"https://finance.naver.com/item/sise_day.naver?code={code}&page={page}",
@@ -257,7 +308,7 @@ def fetch_daily_bars(code, count=80):
             for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", text, re.S | re.I):
                 tds = [re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", x)).strip() for x in re.findall(r"<td[^>]*>(.*?)</td>", tr, re.S | re.I)]
                 if len(tds) >= 7 and re.search(r"\d{4}\.\d{2}\.\d{2}", tds[0]):
-                    dt = tds[0]
+                    dt = _norm_date_iso(tds[0])
                     if dt in seen:
                         continue
                     cl, op, hi, lo, vol = _to_num(tds[1]), _to_num(tds[3]), _to_num(tds[4]), _to_num(tds[5]), _to_num(tds[6], 0)
@@ -285,7 +336,7 @@ def fetch_daily_bars(code, count=80):
                 ops, his, los, cls, vols = q.get("open") or [], q.get("high") or [], q.get("low") or [], q.get("close") or [], q.get("volume") or []
                 for t, o, h, l, c, v in zip(ts, ops, his, los, cls, vols):
                     if None not in (t, o, h, l, c):
-                        bars.append({"date": str(t), "open": float(o), "high": float(h), "low": float(l), "close": float(c), "volume": float(v or 0)})
+                        bars.append({"date": _norm_date_iso(t), "open": float(o), "high": float(h), "low": float(l), "close": float(c), "volume": float(v or 0)})
                 if bars:
                     return bars
         except Exception:
@@ -293,17 +344,39 @@ def fetch_daily_bars(code, count=80):
     return []
 
 
-def fetch_stock_snapshot(code, kis_ctx=None):
+def count_hold_trading_days(bars, buy_date_str, ref_date=None):
+    """매수일 이후 경과 거래일 수(매수일 당일=1일째) 또는 장기 보유 시 달력일 반환."""
+    if not buy_date_str:
+        return None, None
+    b_iso = _norm_date_iso(buy_date_str)
+    if bars and bars[0]["date"] <= b_iso:
+        td = sum(1 for b in bars if b["date"] >= b_iso)
+        return max(1, td), None
+    try:
+        today_d = ref_date or now_kst().date()
+        cal_days = (today_d - date.fromisoformat(b_iso)).days
+        return None, max(0, cal_days)
+    except Exception:
+        return None, None
+
+
+def fetch_stock_snapshot(code, kis_ctx=None, buy_date=None):
     code = str(code).zfill(6)
-    px, day_pct, above_ma20 = None, None, None
-    bars = fetch_daily_bars(code, count=30)
+    px, day_pct, ma20, ma60, ma20_gap_pct, above_ma20, above_ma60 = None, None, None, None, None, None, None
+    bars = fetch_daily_bars(code, count=80)
     if bars:
         px = bars[-1]["close"]
         if len(bars) >= 2 and bars[-2]["close"] > 0:
             day_pct = (px / bars[-2]["close"] - 1) * 100
         if len(bars) >= 20:
             ma20 = sum(b["close"] for b in bars[-20:]) / 20.0
-            above_ma20 = bool(px >= ma20)
+            if ma20 > 0:
+                ma20_gap_pct = (px / ma20 - 1) * 100
+                above_ma20 = bool(px >= ma20)
+        if len(bars) >= 60:
+            ma60 = sum(b["close"] for b in bars[-60:]) / 60.0
+            if ma60 > 0:
+                above_ma60 = bool(px >= ma60)
 
     tok, app_key, app_secret = kis_ctx or (None, None, None)
     if tok and app_key and app_secret:
@@ -322,11 +395,82 @@ def fetch_stock_snapshot(code, kis_ctx=None):
                 kpct = _to_num(out.get("prdy_ctrt"))
                 if kpx and kpx > 0:
                     px = kpx
+                    if ma20 and ma20 > 0:
+                        ma20_gap_pct = (px / ma20 - 1) * 100
+                        above_ma20 = bool(px >= ma20)
+                    if ma60 and ma60 > 0:
+                        above_ma60 = bool(px >= ma60)
                 if kpct is not None:
                     day_pct = kpct
         except Exception:
             pass
-    return {"price": px, "day_pct": day_pct, "above_ma20": above_ma20}
+
+    hold_td, hold_cal = count_hold_trading_days(bars, buy_date)
+    return {
+        "price": px,
+        "day_pct": day_pct,
+        "ma20": ma20,
+        "ma60": ma60,
+        "ma20_gap_pct": ma20_gap_pct,
+        "above_ma20": above_ma20,
+        "above_ma60": above_ma60,
+        "hold_td": hold_td,
+        "hold_cal": hold_cal,
+    }
+
+
+def eval_holding_feedback(h, snap, sn, fl):
+    """보유 종목별 추세·수급·공시 기반 현실 피드백 및 교체 우선순위 점수 반환."""
+    above20 = snap.get("above_ma20")
+    above60 = snap.get("above_ma60")
+    has_flow = bool(fl.get("foreign_3d") or fl.get("inst_3d"))
+
+    if sn.get("block"):
+        return "⛔악재·교체1순위", 100
+    if above20 is False and above60 is False:
+        return "🟠추매금지·교체우선", 80
+    if above20 is False:
+        return "🟠20일이탈·관망", 60
+    if above20 is True and above60 is False:
+        return "🟡반등·60일저항주의", 35 if has_flow else 45
+    if above20 is True and (above60 is True or above60 is None):
+        return ("🟢회복보유·수급양호" if has_flow else "🟢회복보유"), (5 if has_flow else 15)
+    return "관망", 50
+
+
+def build_switch_plan(holding_evals, top_cand):
+    """가장 약한 보유주를 일부/전량 매도해 신규 돌파 후보로 갈아타는 자금 시뮬레이션."""
+    if not holding_evals or not top_cand:
+        return None
+    valid = [x for x in holding_evals if x.get("price") and x.get("qty", 0) > 0]
+    if not valid:
+        return None
+    weakest = max(valid, key=lambda x: (x["weak_score"], x["eval_amt"]))
+    need_amt = top_cand["est_amt"]
+    px = weakest["price"]
+    total_qty = weakest["qty"]
+
+    half_qty = max(1, total_qty // 2)
+    half_amt = int(round(half_qty * px))
+    if half_amt >= need_amt:
+        sell_qty, sell_amt, sell_pct = half_qty, half_amt, int(round(half_qty / total_qty * 100))
+    else:
+        sell_qty = min(total_qty, max(1, math.ceil(need_amt / px)))
+        sell_amt = int(round(sell_qty * px))
+        sell_pct = int(round(sell_qty / total_qty * 100))
+
+    return {
+        "sell_name": weakest["name"],
+        "sell_reason": weakest["feedback"],
+        "sell_qty": sell_qty,
+        "sell_pct": sell_pct,
+        "sell_amt": sell_amt,
+        "buy_name": top_cand["name"],
+        "buy_code": top_cand["code"],
+        "buy_qty": top_cand["qty"],
+        "buy_amt": need_amt,
+        "est_loss": top_cand["est_loss"],
+    }
 
 
 def fetch_naver_candidates():
@@ -394,22 +538,32 @@ def fetch_naver_candidates():
     return cands[:60]
 
 
-def scan_breakout_candidates(kis_ctx=None):
+def scan_breakout_candidates(kis_ctx=None, max_loss=MAX_LOSS_PER_TRADE):
     pool = fetch_naver_candidates()
     hits = []
+    ma10_hits = []
     for c in pool:
         bars = fetch_daily_bars(c["code"], count=80)
         if len(bars) < 65:
             continue
         cl = [b["close"] for b in bars]
         op = [b["open"] for b in bars]
+        lo = [b["low"] for b in bars]
         vol = [b["volume"] for b in bars]
 
         cur = cl[-1]
+        ma10 = sum(cl[-10:]) / 10.0
+        ma10_prev5 = sum(cl[-15:-5]) / 10.0
         ma20 = sum(cl[-20:]) / 20.0
         ma20_prev5 = sum(cl[-25:-5]) / 20.0
         ma60 = sum(cl[-60:]) / 60.0
         ma60_prev5 = sum(cl[-65:-5]) / 60.0
+
+        # 보조: 상승추세 10일선 눌림 체크 (정배열 + 10일선 위 0~3% 양봉)
+        if cur > op[-1] and ma10 > ma20 > ma60 and ma10 > ma10_prev5 and 0 <= (cur / ma10 - 1) * 100 <= 3.0:
+            if min(lo[-3:]) <= ma10 * 1.015:
+                ma10_hits.append(c["name"])
+
         if not (cur > op[-1] and cur >= ma20 and cur >= ma60 and ma20 > ma20_prev5 and ma60 > ma60_prev5):
             continue
 
@@ -443,11 +597,34 @@ def scan_breakout_candidates(kis_ctx=None):
         sn = fetch_stock_news_risk(c["code"])
         if sn.get("block"):
             continue
+        fund = fetch_stock_fundamentals_naver(c["code"])
+        if fund.get("ok") and fund.get("profitable") is False:
+            continue
+
         fl = fetch_stock_flow_streak(c["code"], kis_ctx)
-        score = c["roe"] + (10 if fl.get("foreign_3d") else 0) + (10 if fl.get("inst_3d") else 0) + (5 if sn.get("pos_hits") else 0)
-        hits.append({"code": c["code"], "name": c["name"], "price": cur, "stop": b_low, "target2r": cur + 2 * risk, "sn": sn, "fl": fl, "score": score})
+        roe_val = fund.get("roe") if fund.get("roe") is not None else c["roe"]
+        qty = max(1, int(max_loss // risk))
+        pref_low = confirm_line
+        pref_high = confirm_line * 1.013
+        score = roe_val + (10 if fl.get("foreign_3d") else 0) + (10 if fl.get("inst_3d") else 0) + (5 if sn.get("pos_hits") else 0)
+        hits.append({
+            "code": c["code"],
+            "name": c["name"],
+            "price": cur,
+            "pref_low": pref_low,
+            "pref_high": pref_high,
+            "stop": b_low,
+            "target2r": cur + 2 * risk,
+            "qty": qty,
+            "est_amt": int(round(qty * cur)),
+            "est_loss": int(round(qty * risk)),
+            "fund": fund,
+            "sn": sn,
+            "fl": fl,
+            "score": score,
+        })
     hits.sort(key=lambda x: x["score"], reverse=True)
-    return hits[:2], len(pool)
+    return hits[:2], len(pool), ma10_hits[:3]
 
 
 def send_telegram(text):
@@ -488,85 +665,104 @@ def run_daily():
 
     kis_ctx = get_kis_token()
     lead_hits = []
-    lines.append("2. 보유 7종목(추세·수급·공시):")
+    holding_evals = []
+    lines.append("2. 보유 7종목(추세·평가금·매일피드백):")
     for h in PORTFOLIO_HOLDINGS:
-        snap = fetch_stock_snapshot(h["code"], kis_ctx)
+        snap = fetch_stock_snapshot(h["code"], kis_ctx, buy_date=h.get("buy_date"))
         sn = fetch_stock_news_risk(h["code"])
         fl = fetch_stock_flow_streak(h["code"], kis_ctx) if h.get("kind") != "ETF" else {"ok": False}
 
-        px, dp = snap["price"], snap["day_pct"]
-        ma20_txt = "20일위" if snap["above_ma20"] is True else ("20일아래" if snap["above_ma20"] is False else "-")
+        px, dp, gap20 = snap["price"], snap["day_pct"], snap.get("ma20_gap_pct")
+        ma20_txt = f"20일선 {gap20:+.1f}%" if gap20 is not None else "-"
         px_txt = f"{int(round(px)):,}원" if px else "-"
         dp_txt = f"{dp:+.1f}%" if dp is not None else "-"
-        avg_ret = f"{(px / h['avg'] - 1) * 100:+.1f}%" if px else "-"
+        avg_ret_val = (px / h["avg"] - 1) * 100 if px else None
+        avg_ret = f"{avg_ret_val:+.1f}%" if avg_ret_val is not None else "-"
+        eval_amt = int(round(px * h["qty"])) if px else 0
+        eval_txt = f" · 약{eval_amt // 10000:,}만" if eval_amt > 0 else ""
 
-        tags = []
-        if sn.get("block"):
-            tags.append(f"⛔악재({sn['critical_hits'][0]['keywords'][0]})")
+        hold_td, _ = snap.get("hold_td"), snap.get("hold_cal")
+        cut7_tag = ""
+        if hold_td is not None and 7 <= hold_td <= 15 and avg_ret_val is not None and avg_ret_val < 5.0:
+            cut7_tag = f" ⏰{hold_td}일째(7일컷검토)"
+
+        fb_txt, weak_score = eval_holding_feedback(h, snap, sn, fl)
+        holding_evals.append({
+            "name": h["name"],
+            "qty": h["qty"],
+            "price": px,
+            "eval_amt": eval_amt,
+            "weak_score": weak_score,
+            "feedback": fb_txt,
+        })
+
+        tags = [f"[{fb_txt}]"]
         if sn.get("pos_hits"):
             kw = sn["pos_hits"][0]["keywords"][0]
             tags.append(f"🟢호재({kw})")
             lead_hits.append(f"{h['name']}({kw})")
         if fl.get("foreign_3d") and fl.get("inst_3d"):
-            tags.append("🟢외인·기관3일매수")
+            tags.append("🟢쌍끌이3일")
             lead_hits.append(f"{h['name']}(쌍끌이3일)")
         elif fl.get("foreign_3d"):
-            tags.append("🟢외인3일매수")
+            tags.append("🟢외인3일")
             lead_hits.append(f"{h['name']}(외인3일)")
         elif fl.get("inst_3d"):
-            tags.append("🟢기관3일매수")
+            tags.append("🟢기관3일")
             lead_hits.append(f"{h['name']}(기관3일)")
 
-        tag_str = " " + " ".join(tags) if tags else ""
-        lines.append(f" - {h['name']}: {px_txt}(전일 {dp_txt} / 평단 {avg_ret} · {ma20_txt}){tag_str}")
+        lines.append(f" - {h['name']}: {px_txt}({dp_txt} / 평단 {avg_ret} · {ma20_txt}{eval_txt}) {' '.join(tags)}{cut7_tag}")
 
-    cands, pool_n = scan_breakout_candidates(kis_ctx)
+    cands, pool_n, ma10_hits = scan_breakout_candidates(kis_ctx, max_loss=MAX_LOSS_PER_TRADE)
     blocked = bool(us.get("block") or mnews.get("block") or k_val == 0)
     if cands:
-        lines.append(f"3. 신규 돌파 후보({pool_n}종목 중 {'참고용-매수보류' if blocked else '진입검토'}):")
+        lines.append(f"3. 신규 돌파 후보({pool_n}종목 중 {'참고용-매수보류' if blocked else '진입검토'} · 1회한도 {MAX_LOSS_PER_TRADE // 10000}만원):")
         for x in cands:
             ftag = "🟢쌍끌이3일" if (x["fl"].get("foreign_3d") and x["fl"].get("inst_3d")) else ("🟢외인3일" if x["fl"].get("foreign_3d") else ("🟢기관3일" if x["fl"].get("inst_3d") else "수급보통"))
-            lines.append(f" - {x['name']}({x['code']}): {int(round(x['price'])):,}원 / 손절 {int(round(x['stop'])):,}원 / 2R {int(round(x['target2r'])):,}원 [{ftag}]")
+            fund_tag = "흑자" if (x["fund"].get("ok") and x["fund"].get("profitable")) else "재무확인필요"
+            lines.append(
+                f" - {x['name']}({x['code']}): {int(round(x['price'])):,}원 [{fund_tag}/{ftag}]\n"
+                f"   선호 {int(round(x['pref_low'])):,}~{int(round(x['pref_high'])):,}원 / 손절 {int(round(x['stop'])):,}원 / 2R {int(round(x['target2r'])):,}원\n"
+                f"   권장 {x['qty']}주(약 {x['est_amt'] // 10000:,}만원 · 손절시 -{x['est_loss']:,}원)"
+            )
     else:
         lines.append(f"3. 신규 돌파 후보({pool_n}종목 스캔): 조건 충족 0종목")
 
+    ma10_txt = ", ".join(ma10_hits) if ma10_hits else "0종목"
+    lines.append(f"4. 10일선 눌림 참고: {ma10_txt}")
     if lead_hits:
-        lines.append("4. 준선행 포착(참고): " + ", ".join(lead_hits))
-    if blocked:
+        lines.append("5. 준선행 포착(참고): " + ", ".join(lead_hits))
+
+    switch = build_switch_plan(holding_evals, cands[0]) if (not blocked and cands) else None
+    if switch:
+        lines.append(
+            f"6. 🔄 교체매매 제안: {switch['sell_name']}[{switch['sell_reason']}] {switch['sell_pct']}%({switch['sell_qty']}주 · 약 {switch['sell_amt'] // 10000:,}만원) 매도 "
+            f"→ {switch['buy_name']} {switch['buy_qty']}주(약 {switch['buy_amt'] // 10000:,}만원 · 손절시 -{switch['est_loss']:,}원) 갈아타기 검토"
+        )
+    elif blocked:
         why = "코스피 60일선 아래" if k_val == 0 else "간밤 미국장·시황 충격"
-        lines.append(f"5. 결론: ⚠️ {why} 감지! 신규 매수는 보류하고, 보유주는 20일선 이탈·반등 기준으로 관리하세요.")
-    elif cands:
-        lines.append("5. 결론: 시장·뉴스 통과. 후보 종목 B손절·2R익절·조건부 7일컷(7일째 +1R미달 정리)으로 대응하세요.")
+        lines.append(f"6. 결론: ⚠️ {why} 감지! 신규 매수·교체매매 보류. 보유주는 위 피드백(회복보유/추매금지)대로 관리하세요.")
     else:
-        lines.append("5. 결론: 시장·뉴스 통과했으나 돌파 후보 0종목. 보유주 기준만 지키며 대기하세요.")
+        lines.append("6. 결론: 시장·뉴스 통과했으나 돌파 후보 0종목. 교체 없이 보유주 피드백만 지키며 대기하세요.")
 
     send_telegram("\n".join(lines))
 
 
 def run_intraday():
+    """잔파도(-3% 등)는 무시하고 치명 공시·시황 충격만 장중에 알림."""
     now = now_kst()
-    kis_ctx = get_kis_token()
     mnews = fetch_market_news_risk()
     hits = []
     if mnews.get("block"):
         hits.append(f"🚨 시황 충격 뉴스: {mnews['high_hits'][0]['title'][:45]}")
     for h in PORTFOLIO_HOLDINGS:
-        snap = fetch_stock_snapshot(h["code"], kis_ctx)
         sn = fetch_stock_news_risk(h["code"])
-        px, dp = snap["price"], snap["day_pct"]
         if sn.get("block"):
             hits.append(f"⛔ {h['name']} 치명 악재({sn['critical_hits'][0]['keywords'][0]}): {sn['critical_hits'][0]['title'][:40]}")
-        if sn.get("pos_hits"):
-            hits.append(f"🟢 {h['name']} 호재/공시({sn['pos_hits'][0]['keywords'][0]}): {sn['pos_hits'][0]['title'][:40]}")
-        if dp is not None:
-            if dp <= -3.0:
-                hits.append(f"⚠️ {h['name']} 장중 급락 전일대비 {dp:+.1f}% ({int(round(px)):,}원)")
-            elif dp >= 5.0:
-                hits.append(f"📈 {h['name']} 반등 급등 전일대비 {dp:+.1f}% ({int(round(px)):,}원)")
     if hits:
-        send_telegram(f"[스탁콤파스 장중 알림] {now.strftime('%H:%M')}\n" + "\n".join(hits))
+        send_telegram(f"[스탁콤파스 장중 긴급공시] {now.strftime('%H:%M')}\n" + "\n".join(hits))
     else:
-        print(f"[{now.strftime('%H:%M')}] 특이사항 없음 (무음)")
+        print(f"[{now.strftime('%H:%M')}] 치명 공시 없음 (잔파도 무음)")
 
 
 if __name__ == "__main__":
