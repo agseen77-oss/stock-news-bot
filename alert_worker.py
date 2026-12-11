@@ -36,6 +36,10 @@ def now_kst():
     return datetime.now(KST)
 
 
+def _esc(s):
+    return html.escape(str(s or ""), quote=False)
+
+
 def _to_num(s, default=None):
     t = re.sub(r"[^0-9+\-.]", "", str(s or ""))
     try:
@@ -61,7 +65,7 @@ def _norm_date_iso(raw_dt):
 
 
 def fetch_us_market_brief():
-    syms = [("나스닥", "^IXIC"), ("S&P500", "^GSPC"), ("SOX", "^SOX"), ("환율", "KRW=X")]
+    syms = [("나스닥", "^IXIC"), ("S&P", "^GSPC"), ("반도체", "^SOX"), ("환율", "KRW=X")]
     items = []
     block = False
     warn = False
@@ -81,7 +85,7 @@ def fetch_us_market_brief():
             if len(vals) < 2:
                 continue
             pct = (vals[-1] / vals[-2] - 1) * 100
-            items.append(f"{label} {pct:+.2f}%")
+            items.append(f"{label} {pct:+.1f}%")
             if (sym == "^IXIC" and pct <= -2.0) or (sym == "^GSPC" and pct <= -1.5) or (sym == "^SOX" and pct <= -3.0):
                 block = True
             elif (sym == "^IXIC" and pct <= -1.0) or (sym == "^GSPC" and pct <= -0.8) or (sym == "^SOX" and pct <= -1.8) or (sym == "KRW=X" and pct >= 1.0):
@@ -93,7 +97,7 @@ def fetch_us_market_brief():
     if not items:
         return {"ok": False, "level": "확인불가", "summary": "미국 지수 조회 실패", "block": False}
     level = "보류" if block else ("주의" if warn else ("우호" if good else "정상"))
-    return {"ok": True, "level": level, "summary": " / ".join(items), "block": block}
+    return {"ok": True, "level": level, "summary": " · ".join(items), "block": block}
 
 
 def fetch_kr_index_60ma(sym):
@@ -420,26 +424,26 @@ def fetch_stock_snapshot(code, kis_ctx=None, buy_date=None):
 
 
 def eval_holding_feedback(h, snap, sn, fl):
-    """보유 종목별 추세·수급·공시 기반 현실 피드백 및 교체 우선순위 점수 반환."""
+    """쉬운 한국어로 보유 종목 상태와 교체 우선순위를 안내."""
     above20 = snap.get("above_ma20")
     above60 = snap.get("above_ma60")
     has_flow = bool(fl.get("foreign_3d") or fl.get("inst_3d"))
 
     if sn.get("block"):
-        return "⛔악재·교체1순위", 100
+        return "⛔악재·정리검토", 100
     if above20 is False and above60 is False:
-        return "🟠추매금지·교체우선", 80
+        return "🟠약세·추매금지", 80
     if above20 is False:
-        return "🟠20일이탈·관망", 60
+        return "🟠주춤·지켜보기", 60
     if above20 is True and above60 is False:
-        return "🟡반등·60일저항주의", 35 if has_flow else 45
+        return "🟡반등중·보유", 35 if has_flow else 45
     if above20 is True and (above60 is True or above60 is None):
-        return ("🟢회복보유·수급양호" if has_flow else "🟢회복보유"), (5 if has_flow else 15)
-    return "관망", 50
+        return ("🟢흐름좋음·유지" if has_flow else "🟢회복중·유지"), (5 if has_flow else 15)
+    return "지켜보기", 50
 
 
 def build_switch_plan(holding_evals, top_cand):
-    """가장 약한 보유주를 일부/전량 매도해 신규 돌파 후보로 갈아타는 자금 시뮬레이션."""
+    """가장 약한 보유주를 일부/전량 매도해 신규 후보로 갈아타는 자금 계산."""
     if not holding_evals or not top_cand:
         return None
     valid = [x for x in holding_evals if x.get("price") and x.get("qty", 0) > 0]
@@ -477,7 +481,6 @@ def fetch_naver_candidates():
     """1순위: 네이버 모바일 시가총액 JSON API -> 2순위: sise_market_sum HTML."""
     cands = []
     seen = set()
-    # 1) Mobile JSON API (KOSPI + KOSDAQ)
     for mkt in ("KOSPI", "KOSDAQ"):
         for page in (1, 2):
             try:
@@ -495,7 +498,7 @@ def fetch_naver_candidates():
                     if not code or code in seen:
                         continue
                     px = _to_num(s.get("closePrice"), 0)
-                    cap = _to_num(s.get("marketValue"), 0)  # 억원
+                    cap = _to_num(s.get("marketValue"), 0)
                     if 10000 <= px <= 50000 and 5000 <= cap <= 50000:
                         if any(x in name for x in ("스팩", "ETN", "ETF", "리츠", "우B", "우C")) or name.endswith("우"):
                             continue
@@ -507,7 +510,6 @@ def fetch_naver_candidates():
     if cands:
         return cands[:60]
 
-    # 2) Fallback: PC sise_market_sum HTML
     for sosok, pages in ((0, 3), (1, 2)):
         for page in range(1, pages + 1):
             try:
@@ -559,7 +561,6 @@ def scan_breakout_candidates(kis_ctx=None, max_loss=MAX_LOSS_PER_TRADE):
         ma60 = sum(cl[-60:]) / 60.0
         ma60_prev5 = sum(cl[-65:-5]) / 60.0
 
-        # 보조: 상승추세 10일선 눌림 체크 (정배열 + 10일선 위 0~3% 양봉)
         if cur > op[-1] and ma10 > ma20 > ma60 and ma10 > ma10_prev5 and 0 <= (cur / ma10 - 1) * 100 <= 3.0:
             if min(lo[-3:]) <= ma10 * 1.015:
                 ma10_hits.append(c["name"])
@@ -627,16 +628,19 @@ def scan_breakout_candidates(kis_ctx=None, max_loss=MAX_LOSS_PER_TRADE):
     return hits[:2], len(pool), ma10_hits[:3]
 
 
-def send_telegram(text):
+def send_telegram(text, parse_mode="HTML"):
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
     if not token or not chat_id:
         print("[SKIP] TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID missing")
         print(text)
         return False
+    payload = {"chat_id": chat_id, "text": text, "disable_web_page_preview": True}
+    if parse_mode:
+        payload["parse_mode"] = parse_mode
     r = requests.post(
         f"https://api.telegram.org/bot{token}/sendMessage",
-        json={"chat_id": chat_id, "text": text, "disable_web_page_preview": True},
+        json=payload,
         timeout=10,
     )
     print(f"Telegram status={r.status_code}")
@@ -649,31 +653,34 @@ def run_daily():
     mnews = fetch_market_news_risk()
     k_val, _ = fetch_kr_index_60ma("^KS11")
     q_val, _ = fetch_kr_index_60ma("^KQ11")
-    k_txt = {1: "60일선 위", 0: "60일선 아래 [⚠️매수보류]"}.get(k_val, "확인불가")
-    q_txt = {1: "60일선 위", 0: "60일선 아래"}.get(q_val, "확인불가")
 
-    us_tag = "⚠️보류" if us.get("block") else ("🟡주의" if us.get("level") == "주의" else ("🟢우호" if us.get("level") == "우호" else "정상"))
-    news_tag = "⚠️충격이슈" if mnews.get("block") else ("🟡주의" if mnews.get("level") == "주의" else "특이사항없음")
+    k_txt = {1: "상승 흐름(매수 가능)", 0: "하락 흐름(⚠️매수 쉬기)"}.get(k_val, "확인불가")
+    q_txt = {1: "상승 흐름", 0: "하락 흐름"}.get(q_val, "확인불가")
+    us_tag = "⚠️하락주의" if us.get("block") else ("🟡조심" if us.get("level") == "주의" else ("🟢좋음" if us.get("level") == "우호" else "무난"))
+    news_tag = "⚠️큰 뉴스" if mnews.get("block") else ("🟡조심" if mnews.get("level") == "주의" else "특이사항 없음")
 
     lines = [
-        f"[스탁콤파스 일일 보고] {now.strftime('%Y-%m-%d %H:%M')}",
-        f"0. 미국·뉴스: {us.get('summary')} [{us_tag}] / 시황 [{news_tag}]",
-        f"1. 국내시장: KOSPI {k_txt} / KOSDAQ {q_txt}",
+        f"<b>[스탁콤파스] {now.strftime('%m-%d %H:%M')}</b>",
+        "",
+        "<b>0. 오늘 시장 분위기</b>",
+        f"• 미국: {_esc(us.get('summary'))} [{us_tag}]",
+        f"• 뉴스: {news_tag}",
+        f"• 국내: 코스피 {k_txt} / 코스닥 {q_txt}",
     ]
     if mnews.get("high_hits"):
-        lines.append(f"   - 충격이슈: {mnews['high_hits'][0]['title'][:45]}")
+        lines.append(f"  └ 주의 뉴스: {_esc(mnews['high_hits'][0]['title'][:42])}")
 
     kis_ctx = get_kis_token()
     lead_hits = []
     holding_evals = []
-    lines.append("2. 보유 7종목(추세·평가금·매일피드백):")
+    lines.extend(["", "<b>1. 내 보유 7종목</b>"])
+
     for h in PORTFOLIO_HOLDINGS:
         snap = fetch_stock_snapshot(h["code"], kis_ctx, buy_date=h.get("buy_date"))
         sn = fetch_stock_news_risk(h["code"])
         fl = fetch_stock_flow_streak(h["code"], kis_ctx) if h.get("kind") != "ETF" else {"ok": False}
 
         px, dp, gap20 = snap["price"], snap["day_pct"], snap.get("ma20_gap_pct")
-        ma20_txt = f"20일선 {gap20:+.1f}%" if gap20 is not None else "-"
         px_txt = f"{int(round(px)):,}원" if px else "-"
         dp_txt = f"{dp:+.1f}%" if dp is not None else "-"
         avg_ret_val = (px / h["avg"] - 1) * 100 if px else None
@@ -681,10 +688,17 @@ def run_daily():
         eval_amt = int(round(px * h["qty"])) if px else 0
         eval_txt = f" · 약{eval_amt // 10000:,}만" if eval_amt > 0 else ""
 
+        if gap20 is None:
+            trend_txt = "흐름 확인중"
+        elif gap20 >= 0:
+            trend_txt = f"한달평균 +{gap20:.1f}% 위"
+        else:
+            trend_txt = f"한달평균 {abs(gap20):.1f}% 아래"
+
         hold_td, _ = snap.get("hold_td"), snap.get("hold_cal")
         cut7_tag = ""
         if hold_td is not None and 7 <= hold_td <= 15 and avg_ret_val is not None and avg_ret_val < 5.0:
-            cut7_tag = f" ⏰{hold_td}일째(7일컷검토)"
+            cut7_tag = f" ⏰{hold_td}일째(정리검토)"
 
         fb_txt, weak_score = eval_holding_feedback(h, snap, sn, fl)
         holding_evals.append({
@@ -696,73 +710,83 @@ def run_daily():
             "feedback": fb_txt,
         })
 
-        tags = [f"[{fb_txt}]"]
+        extra_tags = []
         if sn.get("pos_hits"):
             kw = sn["pos_hits"][0]["keywords"][0]
-            tags.append(f"🟢호재({kw})")
+            extra_tags.append(f"🟢호재({kw})")
             lead_hits.append(f"{h['name']}({kw})")
         if fl.get("foreign_3d") and fl.get("inst_3d"):
-            tags.append("🟢쌍끌이3일")
-            lead_hits.append(f"{h['name']}(쌍끌이3일)")
+            extra_tags.append("🟢외인·기관 연속매수")
+            lead_hits.append(f"{h['name']}(외인·기관)")
         elif fl.get("foreign_3d"):
-            tags.append("🟢외인3일")
-            lead_hits.append(f"{h['name']}(외인3일)")
+            extra_tags.append("🟢외국인 연속매수")
+            lead_hits.append(f"{h['name']}(외국인)")
         elif fl.get("inst_3d"):
-            tags.append("🟢기관3일")
-            lead_hits.append(f"{h['name']}(기관3일)")
+            extra_tags.append("🟢기관 연속매수")
+            lead_hits.append(f"{h['name']}(기관)")
 
-        lines.append(f" - {h['name']}: {px_txt}({dp_txt} / 평단 {avg_ret} · {ma20_txt}{eval_txt}) {' '.join(tags)}{cut7_tag}")
+        extra_str = (" · " + ", ".join(_esc(t) for t in extra_tags)) if extra_tags else ""
+        lines.append(
+            f"• <b>{_esc(h['name'])}</b> {px_txt} ({dp_txt}{eval_txt}) [{fb_txt}]\n"
+            f"  내 수익률 {avg_ret} | {trend_txt}{extra_str}{cut7_tag}"
+        )
 
     cands, pool_n, ma10_hits = scan_breakout_candidates(kis_ctx, max_loss=MAX_LOSS_PER_TRADE)
     blocked = bool(us.get("block") or mnews.get("block") or k_val == 0)
+
+    lines.extend(["", f"<b>2. 새로 살 만한 종목</b> ({pool_n}개 확인)"])
     if cands:
-        lines.append(f"3. 신규 돌파 후보({pool_n}종목 중 {'참고용-매수보류' if blocked else '진입검토'} · 1회한도 {MAX_LOSS_PER_TRADE // 10000}만원):")
+        if blocked:
+            lines.append("  (오늘은 시장이 약해 참고만 하세요)")
         for x in cands:
-            ftag = "🟢쌍끌이3일" if (x["fl"].get("foreign_3d") and x["fl"].get("inst_3d")) else ("🟢외인3일" if x["fl"].get("foreign_3d") else ("🟢기관3일" if x["fl"].get("inst_3d") else "수급보통"))
-            fund_tag = "흑자" if (x["fund"].get("ok") and x["fund"].get("profitable")) else "재무확인필요"
+            ftag = "외인·기관 매수" if (x["fl"].get("foreign_3d") and x["fl"].get("inst_3d")) else ("외국인 매수" if x["fl"].get("foreign_3d") else ("기관 매수" if x["fl"].get("inst_3d") else "수급 보통"))
+            fund_tag = "흑자기업" if (x["fund"].get("ok") and x["fund"].get("profitable")) else "재무확인 필요"
             lines.append(
-                f" - {x['name']}({x['code']}): {int(round(x['price'])):,}원 [{fund_tag}/{ftag}]\n"
-                f"   선호 {int(round(x['pref_low'])):,}~{int(round(x['pref_high'])):,}원 / 손절 {int(round(x['stop'])):,}원 / 2R {int(round(x['target2r'])):,}원\n"
-                f"   권장 {x['qty']}주(약 {x['est_amt'] // 10000:,}만원 · 손절시 -{x['est_loss']:,}원)"
+                f"• <b>{_esc(x['name'])}</b>({x['code']}) {int(round(x['price'])):,}원 [{fund_tag} · {ftag}]\n"
+                f"  추천 매수가 {int(round(x['pref_low'])):,}~{int(round(x['pref_high'])):,}원\n"
+                f"  손절가 {int(round(x['stop'])):,}원 (깨면 매도) / 목표가 {int(round(x['target2r'])):,}원\n"
+                f"  권장 {x['qty']}주 (약 {x['est_amt'] // 10000:,}만원 · 손절시 -{x['est_loss']:,}원)"
             )
     else:
-        lines.append(f"3. 신규 돌파 후보({pool_n}종목 스캔): 조건 충족 0종목")
+        lines.append("• 조건에 맞는 종목 없음")
 
-    ma10_txt = ", ".join(ma10_hits) if ma10_hits else "0종목"
-    lines.append(f"4. 10일선 눌림 참고: {ma10_txt}")
+    if ma10_hits:
+        lines.append(f"• 단기 반등 후보: {_esc(', '.join(ma10_hits))}")
     if lead_hits:
-        lines.append("5. 준선행 포착(참고): " + ", ".join(lead_hits))
+        lines.append(f"• 호재·수급 포착: {_esc(', '.join(lead_hits))}")
 
+    lines.append("")
     switch = build_switch_plan(holding_evals, cands[0]) if (not blocked and cands) else None
     if switch:
         lines.append(
-            f"6. 🔄 교체매매 제안: {switch['sell_name']}[{switch['sell_reason']}] {switch['sell_pct']}%({switch['sell_qty']}주 · 약 {switch['sell_amt'] // 10000:,}만원) 매도 "
-            f"→ {switch['buy_name']} {switch['buy_qty']}주(약 {switch['buy_amt'] // 10000:,}만원 · 손절시 -{switch['est_loss']:,}원) 갈아타기 검토"
+            f"<b>3. 갈아타기 제안</b>\n"
+            f"• <b>{_esc(switch['sell_name'])}</b> [{switch['sell_reason']}] {switch['sell_pct']}%({switch['sell_qty']}주 · 약 {switch['sell_amt'] // 10000:,}만원) 팔아서\n"
+            f"  → <b>{_esc(switch['buy_name'])}</b> {switch['buy_qty']}주(약 {switch['buy_amt'] // 10000:,}만원 · 손절시 -{switch['est_loss']:,}원) 교체 검토"
         )
     elif blocked:
-        why = "코스피 60일선 아래" if k_val == 0 else "간밤 미국장·시황 충격"
-        lines.append(f"6. 결론: ⚠️ {why} 감지! 신규 매수·교체매매 보류. 보유주는 위 피드백(회복보유/추매금지)대로 관리하세요.")
+        why = "국내 시장이 하락 흐름" if k_val == 0 else "간밤 미국장·뉴스 충격"
+        lines.append(f"<b>3. 오늘 할 일</b>: ⚠️ {why}이라 새 매수와 갈아타기는 쉽니다. 보유 종목만 위 상태대로 지켜보세요.")
     else:
-        lines.append("6. 결론: 시장·뉴스 통과했으나 돌파 후보 0종목. 교체 없이 보유주 피드백만 지키며 대기하세요.")
+        lines.append("<b>3. 오늘 할 일</b>: 시장은 괜찮지만 딱 맞는 새 종목이 없습니다. 기존 종목만 지켜보며 기다리세요.")
 
-    send_telegram("\n".join(lines))
+    send_telegram("\n".join(lines), parse_mode="HTML")
 
 
 def run_intraday():
-    """잔파도(-3% 등)는 무시하고 치명 공시·시황 충격만 장중에 알림."""
+    """잔파도는 무시하고 큰 악재 공시·시황 충격만 장중에 알림."""
     now = now_kst()
     mnews = fetch_market_news_risk()
     hits = []
     if mnews.get("block"):
-        hits.append(f"🚨 시황 충격 뉴스: {mnews['high_hits'][0]['title'][:45]}")
+        hits.append(f"🚨 시황 충격 뉴스: {_esc(mnews['high_hits'][0]['title'][:45])}")
     for h in PORTFOLIO_HOLDINGS:
         sn = fetch_stock_news_risk(h["code"])
         if sn.get("block"):
-            hits.append(f"⛔ {h['name']} 치명 악재({sn['critical_hits'][0]['keywords'][0]}): {sn['critical_hits'][0]['title'][:40]}")
+            hits.append(f"⛔ <b>{_esc(h['name'])}</b> 큰 악재({_esc(sn['critical_hits'][0]['keywords'][0])}): {_esc(sn['critical_hits'][0]['title'][:40])}")
     if hits:
-        send_telegram(f"[스탁콤파스 장중 긴급공시] {now.strftime('%H:%M')}\n" + "\n".join(hits))
+        send_telegram(f"<b>[스탁콤파스 장중 긴급공시] {now.strftime('%H:%M')}</b>\n\n" + "\n".join(hits), parse_mode="HTML")
     else:
-        print(f"[{now.strftime('%H:%M')}] 치명 공시 없음 (잔파도 무음)")
+        print(f"[{now.strftime('%H:%M')}] 큰 악재 공시 없음 (잔파도 무음)")
 
 
 if __name__ == "__main__":
