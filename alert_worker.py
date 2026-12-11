@@ -4,6 +4,7 @@ import math
 import json
 import html
 import argparse
+from pathlib import Path
 from datetime import datetime, date, timezone, timedelta
 import requests
 
@@ -15,15 +16,42 @@ HEADERS = {
 
 MAX_LOSS_PER_TRADE = 50000  # 1회 허용 손실 금액 (원)
 
-PORTFOLIO_HOLDINGS = [
-    {"code": "006660", "name": "삼성공조", "kind": "개별주", "buy_date": "2026-09-10", "qty": 77, "avg": 12950},
-    {"code": "317830", "name": "에스피시스템스", "kind": "개별주", "buy_date": "2026-06-01", "qty": 60, "avg": 6863},
-    {"code": "033100", "name": "제룡전기", "kind": "개별주", "buy_date": "2026-06-10", "qty": 64, "avg": 47917},
-    {"code": "469150", "name": "ACE AI반도체TOP3+", "kind": "ETF", "buy_date": "2026-03-18", "qty": 74, "avg": 62391},
-    {"code": "379800", "name": "KODEX 미국S&P500", "kind": "ETF", "buy_date": "2026-06-04", "qty": 94, "avg": 25158},
-    {"code": "034220", "name": "LG디스플레이", "kind": "개별주", "buy_date": "2026-06-02", "qty": 20, "avg": 14908},
-    {"code": "001440", "name": "대한전선", "kind": "개별주", "buy_date": "2026-10-12", "qty": 50, "avg": 25650},
+DEFAULT_HOLDINGS = [
+    {"code": "006660", "name": "삼성공조", "kind": "개별주", "buy_date": "2026-09-10", "qty": 77, "avg": 12950, "stop": None, "target": None},
+    {"code": "317830", "name": "에스피시스템스", "kind": "개별주", "buy_date": "2026-06-01", "qty": 60, "avg": 6863, "stop": None, "target": None},
+    {"code": "033100", "name": "제룡전기", "kind": "개별주", "buy_date": "2026-06-10", "qty": 64, "avg": 47917, "stop": None, "target": None},
+    {"code": "469150", "name": "ACE AI반도체TOP3+", "kind": "ETF", "buy_date": "2026-03-18", "qty": 74, "avg": 62391, "stop": None, "target": None},
+    {"code": "379800", "name": "KODEX 미국S&P500", "kind": "ETF", "buy_date": "2026-06-04", "qty": 94, "avg": 25158, "stop": None, "target": None},
+    {"code": "034220", "name": "LG디스플레이", "kind": "개별주", "buy_date": "2026-06-02", "qty": 20, "avg": 14908, "stop": None, "target": None},
+    {"code": "001440", "name": "대한전선", "kind": "개별주", "buy_date": "2026-10-12", "qty": 50, "avg": 25650, "stop": None, "target": None},
 ]
+
+
+def load_holdings():
+    """같은 폴더의 holdings.json을 우선 로드하고, 없거나 오류 시 기본 목록 사용."""
+    hp = Path(__file__).with_name("holdings.json")
+    if hp.exists():
+        try:
+            data = json.loads(hp.read_text(encoding="utf-8"))
+            if isinstance(data, list) and data:
+                return [
+                    {
+                        "code": str(x.get("code", "")).zfill(6),
+                        "name": str(x.get("name", "")).strip(),
+                        "kind": str(x.get("kind", "개별주")),
+                        "buy_date": x.get("buy_date"),
+                        "qty": int(x.get("qty") or 0),
+                        "avg": float(x.get("avg") or 0),
+                        "stop": float(x["stop"]) if x.get("stop") else None,
+                        "target": float(x["target"]) if x.get("target") else None,
+                    }
+                    for x in data
+                    if x.get("code") and x.get("name")
+                ]
+        except Exception as e:
+            print(f"[holdings.json load err] {type(e).__name__}: {e}")
+    return list(DEFAULT_HOLDINGS)
+
 
 MACRO_HIGH_KEYWORDS = ["미사일", "전쟁", "공습", "계엄", "탄핵", "디폴트", "긴급 금리", "서킷브레이커", "폭락", "금융위기", "침공", "핵"]
 MACRO_WARN_KEYWORDS = ["관세", "보복", "긴축", "금리인상", "환율 급등", "유가 급등", "지정학", "제재", "셧다운", "스태그플레이션"]
@@ -424,11 +452,20 @@ def fetch_stock_snapshot(code, kis_ctx=None, buy_date=None):
 
 
 def eval_holding_feedback(h, snap, sn, fl):
-    """쉬운 한국어로 보유 종목 상태와 교체 우선순위를 안내."""
+    """목표가/손절가 + 추세·수급·공시 기반 쉬운 피드백 및 교체 우선순위 점수 반환."""
+    px = snap.get("price")
+    stop = h.get("stop")
+    target = h.get("target")
     above20 = snap.get("above_ma20")
     above60 = snap.get("above_ma60")
     has_flow = bool(fl.get("foreign_3d") or fl.get("inst_3d"))
 
+    if px and target and px >= target:
+        return "🎯목표가 도달! 수익매도", 0
+    if px and target and px >= target * 0.97:
+        return "🟢목표가 근접·매도준비", 0
+    if px and stop and px <= stop:
+        return "⛔손절가 이탈! 매도검토", 100
     if sn.get("block"):
         return "⛔악재·정리검토", 100
     if above20 is False and above60 is False:
@@ -446,7 +483,7 @@ def build_switch_plan(holding_evals, top_cand):
     """가장 약한 보유주를 일부/전량 매도해 신규 후보로 갈아타는 자금 계산."""
     if not holding_evals or not top_cand:
         return None
-    valid = [x for x in holding_evals if x.get("price") and x.get("qty", 0) > 0]
+    valid = [x for x in holding_evals if x.get("price") and x.get("qty", 0) > 0 and x["weak_score"] > 0]
     if not valid:
         return None
     weakest = max(valid, key=lambda x: (x["weak_score"], x["eval_amt"]))
@@ -649,6 +686,7 @@ def send_telegram(text, parse_mode="HTML"):
 
 def run_daily():
     now = now_kst()
+    holdings = load_holdings()
     us = fetch_us_market_brief()
     mnews = fetch_market_news_risk()
     k_val, _ = fetch_kr_index_60ma("^KS11")
@@ -673,9 +711,9 @@ def run_daily():
     kis_ctx = get_kis_token()
     lead_hits = []
     holding_evals = []
-    lines.extend(["", "<b>1. 내 보유 7종목</b>"])
+    lines.extend(["", f"<b>1. 내 보유 {len(holdings)}종목</b>"])
 
-    for h in PORTFOLIO_HOLDINGS:
+    for h in holdings:
         snap = fetch_stock_snapshot(h["code"], kis_ctx, buy_date=h.get("buy_date"))
         sn = fetch_stock_news_risk(h["code"])
         fl = fetch_stock_flow_streak(h["code"], kis_ctx) if h.get("kind") != "ETF" else {"ok": False}
@@ -683,7 +721,7 @@ def run_daily():
         px, dp, gap20 = snap["price"], snap["day_pct"], snap.get("ma20_gap_pct")
         px_txt = f"{int(round(px)):,}원" if px else "-"
         dp_txt = f"{dp:+.1f}%" if dp is not None else "-"
-        avg_ret_val = (px / h["avg"] - 1) * 100 if px else None
+        avg_ret_val = (px / h["avg"] - 1) * 100 if (px and h.get("avg")) else None
         avg_ret = f"{avg_ret_val:+.1f}%" if avg_ret_val is not None else "-"
         eval_amt = int(round(px * h["qty"])) if px else 0
         eval_txt = f" · 약{eval_amt // 10000:,}만" if eval_amt > 0 else ""
@@ -773,20 +811,30 @@ def run_daily():
 
 
 def run_intraday():
-    """잔파도는 무시하고 큰 악재 공시·시황 충격만 장중에 알림."""
+    """잔파도는 무시하고 큰 악재 공시·시황 충격 + 목표가/손절가 설정 종목 도달만 장중에 알림."""
     now = now_kst()
+    holdings = load_holdings()
+    kis_ctx = get_kis_token()
     mnews = fetch_market_news_risk()
     hits = []
     if mnews.get("block"):
         hits.append(f"🚨 시황 충격 뉴스: {_esc(mnews['high_hits'][0]['title'][:45])}")
-    for h in PORTFOLIO_HOLDINGS:
+    for h in holdings:
         sn = fetch_stock_news_risk(h["code"])
         if sn.get("block"):
             hits.append(f"⛔ <b>{_esc(h['name'])}</b> 큰 악재({_esc(sn['critical_hits'][0]['keywords'][0])}): {_esc(sn['critical_hits'][0]['title'][:40])}")
+        if h.get("stop") or h.get("target"):
+            snap = fetch_stock_snapshot(h["code"], kis_ctx, buy_date=h.get("buy_date"))
+            px = snap.get("price")
+            if px:
+                if h.get("target") and px >= h["target"]:
+                    hits.append(f"🎯 <b>{_esc(h['name'])}</b> 목표가({int(round(h['target'])):,}원) 도달! 현재 {int(round(px)):,}원 — 수익 매도 검토")
+                elif h.get("stop") and px <= h["stop"]:
+                    hits.append(f"⛔ <b>{_esc(h['name'])}</b> 손절가({int(round(h['stop'])):,}원) 이탈! 현재 {int(round(px)):,}원 — 매도 검토")
     if hits:
-        send_telegram(f"<b>[스탁콤파스 장중 긴급공시] {now.strftime('%H:%M')}</b>\n\n" + "\n".join(hits), parse_mode="HTML")
+        send_telegram(f"<b>[스탁콤파스 장중 알림] {now.strftime('%H:%M')}</b>\n\n" + "\n".join(hits), parse_mode="HTML")
     else:
-        print(f"[{now.strftime('%H:%M')}] 큰 악재 공시 없음 (잔파도 무음)")
+        print(f"[{now.strftime('%H:%M')}] 특이사항 없음 (잔파도 무음)")
 
 
 if __name__ == "__main__":
