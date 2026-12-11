@@ -1,0 +1,9 @@
+[
+  {"code": "006660", "name": "삼성공조", "kind": "개별주", "buy_date": "2026-09-10", "qty": 77, "avg": 12950, "stop": null, "target": null},
+  {"code": "317830", "name": "에스피시스템스", "kind": "개별주", "buy_date": "2026-06-01", "qty": 60, "avg": 6863, "stop": null, "target": null},
+  {"code": "033100", "name": "제룡전기", "kind": "개별주", "buy_date": "2026-06-10", "qty": 64, "avg": 47917, "stop": null, "target": null},
+  {"code": "469150", "name": "ACE AI반도체TOP3+", "kind": "ETF", "buy_date": "2026-03-18", "qty": 74, "avg": 62391, "stop": null, "target": null},
+  {"code": "379800", "name": "KODEX 미국S&P500", "kind": "ETF", "buy_date": "2026-06-04", "qty": 94, "avg": 25158, "stop": null, "target": null},
+  {"code": "034220", "name": "LG디스플레이", "kind": "개별주", "buy_date": "2026-06-02", "qty": 20, "avg": 14908, "stop": null, "target": null},
+  {"code": "001440", "name": "대한전선", "kind": "개별주", "buy_date": "2026-10-12", "qty": 50, "avg": 25650, "stop": null, "target": null}
+]
