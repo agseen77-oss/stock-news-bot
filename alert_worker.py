@@ -458,9 +458,9 @@ def eval_holding_feedback(h, snap, sn, fl):
     has_flow = bool(fl.get("foreign_3d") or fl.get("inst_3d"))
 
     if px and target and px >= target:
-        return "🎯목표가 도달! 수익매도", 0
+        return "🎯목표가 도달! 절반익절·20일선유지", 0
     if px and target and px >= target * 0.97:
-        return "🟢목표가 근접·매도준비", 0
+        return "🟢목표가 근접·절반익절준비", 0
     if px and stop and px <= stop:
         return "⛔손절가 이탈! 매도검토", 100
     if sn.get("block"):
@@ -653,7 +653,11 @@ def scan_breakout_candidates(kis_ctx=None, max_loss=MAX_LOSS_PER_TRADE):
             continue
 
         vmed = sorted(vol[-21:-1])[10] if n >= 21 else 0
-        vol_ok = bool(vmed > 0 and vol[-1] >= vmed * 0.8)
+        vol_ratio = (vol[-1] / vmed) if vmed > 0 else 0.0
+        vol_ok = bool(vmed > 0 and vol_ratio >= 0.8)
+        vol_surge = bool(vol_ratio >= 1.8)
+        high_160 = max(hi) if hi else 0
+        near_high = bool(high_160 > 0 and cur >= high_160 * 0.94)
         confirmed = bool(cur >= confirm_line and cur > op[-1])
         fresh_breakout = bool(prev_close < confirm_line <= cur)
         preferred_cap = confirm_line * 1.015
@@ -680,7 +684,8 @@ def scan_breakout_candidates(kis_ctx=None, max_loss=MAX_LOSS_PER_TRADE):
             + (7 if above20 else 0)
             + (5 if above60 else 0)
             + (7 if b_low <= a_low * 1.08 else (4 if b_low <= a_low * 1.15 else 1))
-            + (4 if vol_ok else 0)
+            + (8 if vol_surge else (4 if vol_ratio >= 1.3 else (2 if vol_ok else 0)))
+            + (6 if near_high else 0)
             + (8 if (confirmed and cur <= chase_cap) else 0)
         )
         chart_passed.append({
@@ -694,6 +699,9 @@ def scan_breakout_candidates(kis_ctx=None, max_loss=MAX_LOSS_PER_TRADE):
             "ready": ready,
             "status_txt": status_txt,
             "chart_score": chart_score,
+            "vol_ratio": vol_ratio,
+            "vol_surge": vol_surge,
+            "near_high": near_high,
         })
 
     chart_passed.sort(key=lambda x: x["chart_score"], reverse=True)
@@ -733,6 +741,9 @@ def scan_breakout_candidates(kis_ctx=None, max_loss=MAX_LOSS_PER_TRADE):
             "fl": fl,
             "score": score,
             "bars": item["bars"],
+            "vol_ratio": item.get("vol_ratio", 0.0),
+            "vol_surge": item.get("vol_surge", False),
+            "near_high": item.get("near_high", False),
         }
         watch_hits.append(rec)
         if item["ready"]:
@@ -855,9 +866,15 @@ def send_telegram_photo(img_path, caption, parse_mode="HTML"):
 def _format_candidate_block(x, prefix="•"):
     ftag = "외인·기관 매수" if (x["fl"].get("foreign_3d") and x["fl"].get("inst_3d")) else ("외국인 매수" if x["fl"].get("foreign_3d") else ("기관 매수" if x["fl"].get("inst_3d") else "수급 보통"))
     fund_tag = "흑자기업" if (x["fund"].get("ok") and x["fund"].get("profitable")) else ("적자 주의" if x["fund"].get("ok") else "재무 확인중")
+    momentum_tags = []
+    if x.get("vol_surge"):
+        momentum_tags.append(f"🔥거래량 {x.get('vol_ratio', 0):.1f}배")
+    if x.get("near_high"):
+        momentum_tags.append("🏔신고가권")
+    mom_str = (" · " + " · ".join(momentum_tags)) if momentum_tags else ""
     return (
         f"{prefix} <b>{_esc(x['name'])}</b>({x['code']}) {int(round(x['price'])):,}원 [{_esc(x['status_txt'])}]\n"
-        f"  {fund_tag} · {ftag} | 추천 매수가 {int(round(x['pref_low'])):,}~{int(round(x['pref_high'])):,}원\n"
+        f"  {fund_tag} · {ftag}{mom_str} | 추천 매수가 {int(round(x['pref_low'])):,}~{int(round(x['pref_high'])):,}원\n"
         f"  손절가 {int(round(x['stop'])):,}원 (깨면 매도) / 목표가 {int(round(x['target2r'])):,}원\n"
         f"  권장 {x['qty']}주 (약 {x['est_amt'] // 10000:,}만원 · 손절시 -{x['est_loss']:,}원)"
     )
@@ -1041,11 +1058,12 @@ def run_daily():
 
 
 def run_intraday():
-    """잔파도는 무시하고 큰 악재 공시·시황 충격 + 목표가/손절가 설정 종목 도달만 장중에 알림."""
+    """장중 감시: 보유주 큰 악재·목표가/손절가 도달 + 상승장일 때 매수 초입(추천 매수가 이내) 1등 종목 포착."""
     now = now_kst()
     holdings = load_holdings()
     kis_ctx = get_kis_token()
     mnews = fetch_market_news_risk()
+    k_val, _ = fetch_kr_index_60ma("^KS11")
     hits = []
     if mnews.get("block"):
         hits.append(f"🚨 시황 충격 뉴스: {_esc(mnews['high_hits'][0]['title'][:45])}")
@@ -1058,11 +1076,31 @@ def run_intraday():
             px = snap.get("price")
             if px:
                 if h.get("target") and px >= h["target"]:
-                    hits.append(f"🎯 <b>{_esc(h['name'])}</b> 목표가({int(round(h['target'])):,}원) 도달! 현재 {int(round(px)):,}원 — 수익 매도 검토")
+                    hits.append(f"🎯 <b>{_esc(h['name'])}</b> 목표가({int(round(h['target'])):,}원) 도달! 현재 {int(round(px)):,}원 — 절반익절·매도검토")
                 elif h.get("stop") and px <= h["stop"]:
                     hits.append(f"⛔ <b>{_esc(h['name'])}</b> 손절가({int(round(h['stop'])):,}원) 이탈! 현재 {int(round(px)):,}원 — 매도 검토")
+
+    intra_pick = None
+    if k_val == 1 and not mnews.get("block"):
+        ready_hits, _, _, _ = scan_breakout_candidates(kis_ctx, max_loss=MAX_LOSS_PER_TRADE)
+        if ready_hits:
+            intra_pick = ready_hits[0]
+            hits.append("")
+            hits.append("🚀 <b>장중 매수 초입 포착</b> (코스피 상승 흐름 · 추격금지 구간 이내)")
+            hits.append(_format_candidate_block(intra_pick, prefix="🥇"))
+
     if hits:
         send_telegram(f"<b>[스탁콤파스 장중 알림] {now.strftime('%H:%M')}</b>\n\n" + "\n".join(hits), parse_mode="HTML")
+        if intra_pick:
+            img_path = render_candidate_chart(intra_pick)
+            if img_path:
+                cap = (
+                    f"📸 <b>{_esc(intra_pick['name'])}({intra_pick['code']}) 장중 포착 80일 차트</b>\n"
+                    f"초록선: 목표가({int(round(intra_pick['target2r'])):,}원) / "
+                    f"노란선: 매수선({int(round(intra_pick['pref_low'])):,}원) / "
+                    f"빨간선: 손절가({int(round(intra_pick['stop'])):,}원)"
+                )
+                send_telegram_photo(img_path, cap, parse_mode="HTML")
     else:
         print(f"[{now.strftime('%H:%M')}] 특이사항 없음 (잔파도 무음)")
 
