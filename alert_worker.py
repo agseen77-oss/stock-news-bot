@@ -301,7 +301,7 @@ def get_kis_token():
         return None, app_key, app_secret
 
 
-def fetch_daily_bars(code, count=80):
+def fetch_daily_bars(code, count=160):
     """1순위: 네이버 차트 XML(fchart) -> 2순위: 네이버 sise_day -> 3순위: Yahoo Finance."""
     code = str(code).zfill(6)
     bars = []
@@ -325,7 +325,7 @@ def fetch_daily_bars(code, count=80):
 
     pages = max(1, (count + 9) // 10)
     seen = set()
-    for page in range(1, min(pages, 10) + 1):
+    for page in range(1, min(pages, 16) + 1):
         try:
             r = requests.get(
                 f"https://finance.naver.com/item/sise_day.naver?code={code}&page={page}",
@@ -354,7 +354,7 @@ def fetch_daily_bars(code, count=80):
     for suffix in (".KS", ".KQ"):
         try:
             r = requests.get(
-                f"https://query1.finance.yahoo.com/v8/finance/chart/{code}{suffix}?range=6mo&interval=1d",
+                f"https://query1.finance.yahoo.com/v8/finance/chart/{code}{suffix}?range=1y&interval=1d",
                 headers=HEADERS,
                 timeout=6,
             )
@@ -512,11 +512,14 @@ def build_switch_plan(holding_evals, top_cand):
 
 
 def fetch_naver_candidates():
-    """1순위: 네이버 모바일 시가총액 JSON API(코스피 1~4p, 코스닥 1~3p) -> 2순위: sise_market_sum HTML."""
+    """코스피(1~4p) + 코스닥(1~3p) 균형 탐색으로 시총 5천억~5조 / 주가 1만~5만원 풀 구성."""
     cands = []
     seen = set()
-    for mkt, max_p in (("KOSPI", 4), ("KOSDAQ", 3)):
+    for mkt, max_p, limit_n in (("KOSPI", 4, 65), ("KOSDAQ", 3, 55)):
+        mkt_cnt = 0
         for page in range(1, max_p + 1):
+            if mkt_cnt >= limit_n:
+                break
             try:
                 r = requests.get(
                     f"https://m.stock.naver.com/api/stocks/marketValue/{mkt}?page={page}&pageSize=100",
@@ -524,7 +527,6 @@ def fetch_naver_candidates():
                     timeout=6,
                 )
                 if r.status_code != 200:
-                    print(f"[m.stock {mkt} p{page}] status={r.status_code}")
                     continue
                 for s in r.json().get("stocks") or []:
                     code = str(s.get("itemCode") or "").zfill(6)
@@ -538,11 +540,14 @@ def fetch_naver_candidates():
                             continue
                         seen.add(code)
                         cands.append({"code": code, "name": name, "price": px, "cap": cap, "roe": 5.0})
+                        mkt_cnt += 1
+                        if mkt_cnt >= limit_n:
+                            break
             except Exception as e:
                 print(f"[m.stock err {mkt}] {type(e).__name__}")
 
     if cands:
-        return cands[:90]
+        return cands[:120]
 
     for sosok, pages in ((0, 4), (1, 3)):
         for page in range(1, pages + 1):
@@ -571,95 +576,126 @@ def fetch_naver_candidates():
                         cands.append({"code": code, "name": name, "price": px, "cap": cap, "roe": roe})
             except Exception:
                 continue
-    return cands[:90]
+    return cands[:120]
 
 
 def scan_breakout_candidates(kis_ctx=None, max_loss=MAX_LOSS_PER_TRADE):
-    """당일 바로 살 수 있는 종목(ready_hits) + 오늘 가장 점수 높은 1등 관심종목(best_watch)을 함께 반환."""
+    """app.py와 동일한 15~150일 전 A저점 -> 8% 반등 -> B저점 -> 첫 돌파일/재지지 판정."""
     pool = fetch_naver_candidates()
     chart_passed = []
     ma10_hits = []
     for c in pool:
-        bars = fetch_daily_bars(c["code"], count=80)
-        if len(bars) < 65:
+        bars = fetch_daily_bars(c["code"], count=160)
+        n = len(bars)
+        if n < 80:
             continue
         cl = [b["close"] for b in bars]
         op = [b["open"] for b in bars]
+        hi = [b["high"] for b in bars]
         lo = [b["low"] for b in bars]
         vol = [b["volume"] for b in bars]
 
         cur = cl[-1]
+        prev_close = cl[-2]
         ma10 = sum(cl[-10:]) / 10.0
         ma10_prev5 = sum(cl[-15:-5]) / 10.0
         ma20 = sum(cl[-20:]) / 20.0
         ma20_prev5 = sum(cl[-25:-5]) / 20.0
         ma60 = sum(cl[-60:]) / 60.0
-        ma60_prev5 = sum(cl[-65:-5]) / 60.0
+        ma60_prev20 = sum(cl[-80:-20]) / 60.0 if n >= 80 else sum(cl[-65:-5]) / 60.0
 
         if cur > op[-1] and ma10 > ma20 > ma60 and ma10 > ma10_prev5 and 0 <= (cur / ma10 - 1) * 100 <= 3.0:
             if min(lo[-3:]) <= ma10 * 1.015:
                 ma10_hits.append(c["name"])
 
-        # 기본 추세: 20일선·60일선 상승 중 & 60일선 위
-        if not (cur >= ma60 and ma20 > ma20_prev5 and ma60 > ma60_prev5):
+        # app.py _entry_gate 동일 A 피벗 탐색 (최근 15~150일 중 좌우 3봉 저점)
+        piv = [i for i in range(max(3, n - 151), n - 15) if lo[i] == min(lo[i - 3 : i + 4])]
+        if not piv:
+            continue
+        ai = min(piv, key=lambda i: lo[i])
+        a_low = lo[ai]
+        if a_low <= 0 or min(lo[ai + 1 :]) < a_low:
             continue
 
-        win = bars[-60:-1]
-        a_idx = min(range(len(win) - 10), key=lambda k: win[k]["low"], default=None)
-        if a_idx is None:
+        peak_slice = hi[ai + 1 : n - 5]
+        if not peak_slice:
             continue
-        a_low = win[a_idx]["low"]
-        after_a = win[a_idx + 1:]
-        if len(after_a) < 5:
+        peak_rel = max(range(len(peak_slice)), key=lambda k: peak_slice[k])
+        peak_i = ai + 1 + peak_rel
+        peak = hi[peak_i]
+        if (peak / a_low - 1) * 100 < 8.0:
             continue
-        peak_after_a = max(b["high"] for b in after_a[:-2]) if len(after_a) > 2 else max(b["high"] for b in after_a)
-        if peak_after_a < a_low * 1.08:
+
+        b_start = max(peak_i + 1, n - 61)
+        b_end = n - 2
+        if b_start >= b_end:
             continue
-        b_slice = after_a[-10:]
-        b_low = min(b["low"] for b in b_slice)
-        b_high = max(b["high"] for b in b_slice)
+        b_rel = min(range(b_end - b_start + 1), key=lambda k: lo[b_start + k])
+        bi = b_start + b_rel
+        b_low = lo[bi]
+        b_high = hi[bi]
         if b_low < a_low or b_low > a_low * 1.25:
             continue
 
         confirm_line = max(b_high, ma20)
+        if confirm_line <= b_low:
+            continue
+
+        ma20_up = bool(ma20 > ma20_prev5)
+        ma60_up = bool(ma60 > ma60_prev20)
+        above20 = bool(cur >= ma20)
+        above60 = bool(cur >= ma60)
+        if not (above60 and ma20_up):
+            continue
+
         risk = max(cur, confirm_line) - b_low
         if risk <= 0 or (max(cur, confirm_line) / b_low - 1) * 100 > 12.0:
             continue
 
-        vmed = sorted(vol[-21:-1])[10] if len(vol) >= 21 else 0
-        vol_ok = not (vmed > 0 and vol[-1] < vmed * 1.0)
-        is_bull = cur > op[-1]
-        ready = bool(is_bull and cur >= confirm_line and cur <= confirm_line * 1.03 and vol_ok and (cur / b_low - 1) * 100 <= 10.0)
+        vmed = sorted(vol[-21:-1])[10] if n >= 21 else 0
+        vol_ok = bool(vmed > 0 and vol[-1] >= vmed * 0.8)
+        confirmed = bool(cur >= confirm_line and cur > op[-1])
+        fresh_breakout = bool(prev_close < confirm_line <= cur)
+        preferred_cap = confirm_line * 1.015
+        chase_cap = confirm_line * 1.03
+        retest_ok = bool((not fresh_breakout) and lo[-1] <= preferred_cap and confirmed)
 
-        if cur < confirm_line:
+        ready = bool(confirmed and (not fresh_breakout) and retest_ok and cur <= preferred_cap and ma20_up and ma60_up and above60 and vol_ok)
+        if cur > chase_cap:
+            status_txt = "추격금지(급등)"
+        elif fresh_breakout and confirmed:
+            status_txt = "돌파확인·재지지대기"
+        elif confirmed and cur > preferred_cap:
+            status_txt = "재지지대기"
+        elif not confirmed:
             status_txt = f"대기 ({int(round(confirm_line)):,}원 돌파 시)"
-        elif cur > confirm_line * 1.03:
-            status_txt = "눌림 대기 (급등 추격금지)"
-        elif not is_bull:
-            status_txt = "양봉 전환 대기"
         elif not vol_ok:
             status_txt = "거래량 부족 대기"
         else:
             status_txt = "오늘 매수검토"
 
         chart_score = (
-            (10 if cur >= ma20 else 0)
-            + (10 if B_tight(b_low, a_low) else 5)
-            + (10 if ready else 0)
-            + (5 if vol_ok else 0)
+            (8 if ma20_up else 0)
+            + (7 if ma60_up else 0)
+            + (7 if above20 else 0)
+            + (5 if above60 else 0)
+            + (7 if b_low <= a_low * 1.08 else (4 if b_low <= a_low * 1.15 else 1))
+            + (4 if vol_ok else 0)
+            + (8 if (confirmed and cur <= chase_cap) else 0)
         )
         chart_passed.append({
             "c": c,
+            "bars": bars,
             "cur": cur,
             "b_low": b_low,
             "confirm_line": confirm_line,
+            "preferred_cap": preferred_cap,
             "risk": risk,
             "ready": ready,
             "status_txt": status_txt,
             "chart_score": chart_score,
         })
 
-    # 차트 상위 5개만 뉴스·재무·수급 정밀 조회 (속도 보호)
     chart_passed.sort(key=lambda x: x["chart_score"], reverse=True)
     ready_hits = []
     watch_hits = []
@@ -674,29 +710,29 @@ def scan_breakout_candidates(kis_ctx=None, max_loss=MAX_LOSS_PER_TRADE):
         fl = fetch_stock_flow_streak(c["code"], kis_ctx)
 
         roe_val = fund.get("roe") if fund.get("roe") is not None else c["roe"]
-        qty = max(1, int(max_loss // item["risk"]))
-        pref_low = item["confirm_line"]
-        pref_high = item["confirm_line"] * 1.013
-        entry_ref = item["cur"] if item["ready"] else pref_low
+        entry_ref = item["cur"] if item["ready"] else item["confirm_line"]
+        entry_risk = max(1.0, entry_ref - item["b_low"])
+        qty = max(1, int(max_loss // entry_risk))
         score = item["chart_score"] + min(20.0, max(0.0, roe_val)) + (10 if fl.get("foreign_3d") else 0) + (10 if fl.get("inst_3d") else 0) + (5 if sn.get("pos_hits") else 0)
 
         rec = {
             "code": c["code"],
             "name": c["name"],
             "price": item["cur"],
-            "pref_low": pref_low,
-            "pref_high": pref_high,
+            "pref_low": item["confirm_line"],
+            "pref_high": item["preferred_cap"],
             "stop": item["b_low"],
-            "target2r": entry_ref + 2 * (entry_ref - item["b_low"]),
+            "target2r": entry_ref + 2 * entry_risk,
             "qty": qty,
             "est_amt": int(round(qty * entry_ref)),
-            "est_loss": int(round(qty * (entry_ref - item["b_low"]))),
+            "est_loss": int(round(qty * entry_risk)),
             "ready": item["ready"],
             "status_txt": item["status_txt"],
             "fund": fund,
             "sn": sn,
             "fl": fl,
             "score": score,
+            "bars": item["bars"],
         }
         watch_hits.append(rec)
         if item["ready"]:
@@ -708,8 +744,77 @@ def scan_breakout_candidates(kis_ctx=None, max_loss=MAX_LOSS_PER_TRADE):
     return ready_hits[:2], best_watch, len(pool), ma10_hits[:3]
 
 
-def B_tight(b_low, a_low):
-    return a_low > 0 and b_low <= a_low * 1.12
+def render_candidate_chart(cand, out_path="/tmp/top_cand_chart.png"):
+    """1등 종목 최근 80일 캔들 + 20/60일선 + 추천매수/손절/목표선 PNG 생성."""
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        from matplotlib.patches import Rectangle
+    except ImportError:
+        print("[SKIP] matplotlib not installed")
+        return None
+
+    bars = cand.get("bars") or []
+    if len(bars) < 25:
+        return None
+
+    cl_all = [b["close"] for b in bars]
+    ma20_all = [sum(cl_all[max(0, i - 19) : i + 1]) / min(20, i + 1) if i >= 19 else None for i in range(len(bars))]
+    ma60_all = [sum(cl_all[max(0, i - 59) : i + 1]) / min(60, i + 1) if i >= 59 else None for i in range(len(bars))]
+
+    view_n = min(80, len(bars))
+    vb = bars[-view_n:]
+    v20 = ma20_all[-view_n:]
+    v60 = ma60_all[-view_n:]
+
+    fig, ax = plt.subplots(figsize=(8.2, 4.4), dpi=130)
+    fig.patch.set_facecolor("#0e1117")
+    ax.set_facecolor("#161b22")
+
+    for i, b in enumerate(vb):
+        color = "#ef5350" if b["close"] >= b["open"] else "#42a5f5"
+        ax.plot([i, i], [b["low"], b["high"]], color=color, linewidth=1.0, zorder=2)
+        body_lo = min(b["open"], b["close"])
+        body_h = max(abs(b["close"] - b["open"]), (b["high"] - b["low"]) * 0.04, 1.0)
+        ax.add_patch(Rectangle((i - 0.32, body_lo), 0.64, body_h, facecolor=color, edgecolor=color, zorder=3))
+
+    x_idx = list(range(view_n))
+    x20 = [i for i, v in zip(x_idx, v20) if v is not None]
+    y20 = [v for v in v20 if v is not None]
+    x60 = [i for i, v in zip(x_idx, v60) if v is not None]
+    y60 = [v for v in v60 if v is not None]
+    if x20:
+        ax.plot(x20, y20, color="#38bdf8", linewidth=1.4, label="20MA", zorder=4)
+    if x60:
+        ax.plot(x60, y60, color="#c084fc", linewidth=1.4, label="60MA", zorder=4)
+
+    ax.axhline(cand["target2r"], color="#4ade80", linestyle="--", linewidth=1.2, label=f"Target {int(round(cand['target2r'])):,}")
+    ax.axhline(cand["pref_low"], color="#facc15", linestyle=":", linewidth=1.3, label=f"Entry {int(round(cand['pref_low'])):,}")
+    ax.axhline(cand["stop"], color="#f87171", linestyle="--", linewidth=1.2, label=f"Stop {int(round(cand['stop'])):,}")
+
+    step = max(1, view_n // 5)
+    ticks = list(range(0, view_n, step))
+    ax.set_xticks(ticks)
+    ax.set_xticklabels([vb[t]["date"][5:] for t in ticks], color="#9ca3af", fontsize=8)
+    ax.tick_params(axis="y", colors="#9ca3af", labelsize=8)
+    ax.grid(color="#2a3140", linestyle="-", linewidth=0.5, alpha=0.6)
+    for sp in ("top", "right"):
+        ax.spines[sp].set_visible(False)
+    for sp in ("bottom", "left"):
+        ax.spines[sp].set_color("#374151")
+
+    ax.set_title(
+        f"{cand['code']} (80D) | Now {int(round(cand['price'])):,} | Entry {int(round(cand['pref_low'])):,} | Stop {int(round(cand['stop'])):,}",
+        color="#f3f4f6",
+        fontsize=10,
+        pad=10,
+    )
+    ax.legend(loc="upper left", fontsize=7.5, facecolor="#0e1117", edgecolor="#374151", labelcolor="#e5e7eb", ncol=3)
+    plt.tight_layout()
+    plt.savefig(out_path, facecolor=fig.get_facecolor())
+    plt.close(fig)
+    return out_path
 
 
 def send_telegram(text, parse_mode="HTML"):
@@ -728,6 +833,22 @@ def send_telegram(text, parse_mode="HTML"):
         timeout=10,
     )
     print(f"Telegram status={r.status_code}")
+    return r.status_code == 200
+
+
+def send_telegram_photo(img_path, caption, parse_mode="HTML"):
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    if not token or not chat_id or not img_path or not os.path.exists(img_path):
+        return False
+    with open(img_path, "rb") as f:
+        r = requests.post(
+            f"https://api.telegram.org/bot{token}/sendPhoto",
+            data={"chat_id": chat_id, "caption": caption, "parse_mode": parse_mode},
+            files={"photo": f},
+            timeout=15,
+        )
+    print(f"Telegram photo status={r.status_code}")
     return r.status_code == 200
 
 
@@ -864,6 +985,18 @@ def run_daily():
         lines.append("<b>3. 오늘 할 일</b>: 시장은 괜찮지만 딱 맞는 새 종목이 없습니다. 기존 종목만 지켜보며 기다리세요.")
 
     send_telegram("\n".join(lines), parse_mode="HTML")
+
+    top_for_chart = ready_hits[0] if ready_hits else best_watch
+    if top_for_chart:
+        img_path = render_candidate_chart(top_for_chart)
+        if img_path:
+            cap = (
+                f"📸 <b>{_esc(top_for_chart['name'])}({top_for_chart['code']}) 최근 80일 차트</b>\n"
+                f"초록선: 목표가({int(round(top_for_chart['target2r'])):,}원) / "
+                f"노란선: 매수선({int(round(top_for_chart['pref_low'])):,}원) / "
+                f"빨간선: 손절가({int(round(top_for_chart['stop'])):,}원)"
+            )
+            send_telegram_photo(img_path, cap, parse_mode="HTML")
 
 
 def run_intraday():
