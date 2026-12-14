@@ -854,7 +854,7 @@ def send_telegram_photo(img_path, caption, parse_mode="HTML"):
 
 def _format_candidate_block(x, prefix="•"):
     ftag = "외인·기관 매수" if (x["fl"].get("foreign_3d") and x["fl"].get("inst_3d")) else ("외국인 매수" if x["fl"].get("foreign_3d") else ("기관 매수" if x["fl"].get("inst_3d") else "수급 보통"))
-    fund_tag = "흑자기업" if (x["fund"].get("ok") and x["fund"].get("profitable")) else "재무확인 필요"
+    fund_tag = "흑자기업" if (x["fund"].get("ok") and x["fund"].get("profitable")) else ("적자 주의" if x["fund"].get("ok") else "재무 확인중")
     return (
         f"{prefix} <b>{_esc(x['name'])}</b>({x['code']}) {int(round(x['price'])):,}원 [{_esc(x['status_txt'])}]\n"
         f"  {fund_tag} · {ftag} | 추천 매수가 {int(round(x['pref_low'])):,}~{int(round(x['pref_high'])):,}원\n"
@@ -879,10 +879,10 @@ def run_daily():
     kis_ctx = get_kis_token()
     lead_hits = []
     holding_evals = []
-    msg1_lines = [
-        f"<b>[스탁콤파스 1/2 · 내 보유 {len(holdings)}종목] {now.strftime('%m-%d %H:%M')}</b>",
-        "",
-    ]
+    holding_blocks = []
+    total_cost = 0
+    total_eval = 0
+    total_day_pnl = 0
 
     for h in holdings:
         snap = fetch_stock_snapshot(h["code"], kis_ctx, buy_date=h.get("buy_date"))
@@ -890,12 +890,29 @@ def run_daily():
         fl = fetch_stock_flow_streak(h["code"], kis_ctx) if h.get("kind") != "ETF" else {"ok": False}
 
         px, dp, gap20 = snap["price"], snap["day_pct"], snap.get("ma20_gap_pct")
+        qty = int(h.get("qty") or 0)
+        avg = float(h.get("avg") or 0)
         px_txt = f"{int(round(px)):,}원" if px else "-"
         dp_txt = f"{dp:+.1f}%" if dp is not None else "-"
-        avg_ret_val = (px / h["avg"] - 1) * 100 if (px and h.get("avg")) else None
+        avg_ret_val = (px / avg - 1) * 100 if (px and avg) else None
         avg_ret = f"{avg_ret_val:+.1f}%" if avg_ret_val is not None else "-"
-        eval_amt = int(round(px * h["qty"])) if px else 0
-        eval_txt = f" · 약{eval_amt // 10000:,}만" if eval_amt > 0 else ""
+
+        cost_amt = int(round(avg * qty)) if (avg and qty) else 0
+        eval_amt = int(round(px * qty)) if (px and qty) else 0
+        pnl_amt = eval_amt - cost_amt if (eval_amt and cost_amt) else None
+        if eval_amt and cost_amt:
+            total_cost += cost_amt
+            total_eval += eval_amt
+            if dp is not None and (1 + dp / 100) > 0:
+                prev_eval = eval_amt / (1 + dp / 100)
+                total_day_pnl += int(round(eval_amt - prev_eval))
+
+        eval_str = f"{eval_amt:,}원" if eval_amt > 0 else "-"
+        avg_str = f"{int(round(avg)):,}원" if avg > 0 else "-"
+        if pnl_amt is not None:
+            pnl_str = f"{pnl_amt:+,}원 ({avg_ret})"
+        else:
+            pnl_str = f"{avg_ret}"
 
         if gap20 is None:
             trend_txt = "흐름 확인중"
@@ -912,7 +929,7 @@ def run_daily():
         fb_txt, weak_score = eval_holding_feedback(h, snap, sn, fl)
         holding_evals.append({
             "name": h["name"],
-            "qty": h["qty"],
+            "qty": qty,
             "price": px,
             "eval_amt": eval_amt,
             "weak_score": weak_score,
@@ -935,10 +952,26 @@ def run_daily():
             lead_hits.append(f"{h['name']}(기관)")
 
         extra_str = (" · " + ", ".join(_esc(t) for t in extra_tags)) if extra_tags else ""
-        msg1_lines.append(
-            f"• <b>{_esc(h['name'])}</b> {px_txt} ({dp_txt}{eval_txt}) [{fb_txt}]\n"
-            f"  내 수익률 {avg_ret} | {trend_txt}{extra_str}{cut7_tag}"
+        holding_blocks.append(
+            f"• <b>{_esc(h['name'])}</b> {px_txt} ({dp_txt}) [{fb_txt}]\n"
+            f"  {qty:,}주 · 평단 {avg_str} · 평가 {eval_str}\n"
+            f"  손익 {pnl_str} | {trend_txt}{extra_str}{cut7_tag}"
         )
+
+    msg1_lines = [
+        f"<b>[스탁콤파스 1/2 · 내 보유 {len(holdings)}종목] {now.strftime('%m-%d %H:%M')}</b>",
+    ]
+    if total_cost > 0:
+        total_pnl = total_eval - total_cost
+        total_ret = (total_eval / total_cost - 1) * 100
+        msg1_lines.extend([
+            "",
+            f"💰 <b>계좌 요약</b>",
+            f"• 총 평가 <b>{total_eval:,}원</b> (매입 {total_cost:,}원)",
+            f"• 총 손익 <b>{total_pnl:+,}원 ({total_ret:+.1f}%)</b> | 오늘 <b>{total_day_pnl:+,}원</b>",
+        ])
+    msg1_lines.append("")
+    msg1_lines.append("\n\n".join(holding_blocks))
 
     if lead_hits:
         msg1_lines.extend(["", f"• 호재·수급 포착: {_esc(', '.join(lead_hits))}"])
@@ -983,7 +1016,7 @@ def run_daily():
         )
     elif blocked:
         why = "국내 시장이 하락 흐름" if k_val == 0 else "간밤 미국장·뉴스 충격"
-        msg2_lines.append(f"<b>3. 오늘 할 일</b>: ⚠️ {why}이라 새 매수와 갈아타기는 쉽니다. 보유 종목만 위 상태대로 지켜보세요.")
+        msg2_lines.append(f"<b>3. 오늘 할 일</b>: ⚠️ {why}이라 새 매수와 갈아타기는 쉽니다. 기존 보유 종목만 상태대로 지켜보세요.")
     elif best_watch and not ready_hits:
         msg2_lines.append(f"<b>3. 오늘 할 일</b>: 🥇 1등 종목(<b>{_esc(best_watch['name'])}</b>)은 아직 '{_esc(best_watch['status_txt'])}' 상태입니다. 추천 매수가에 올 때까지 기다리세요.")
     else:
