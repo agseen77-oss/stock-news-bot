@@ -305,7 +305,6 @@ def fetch_daily_bars(code, count=80):
     """1순위: 네이버 차트 XML(fchart) -> 2순위: 네이버 sise_day -> 3순위: Yahoo Finance."""
     code = str(code).zfill(6)
     bars = []
-    # 1) Naver fchart XML
     try:
         r = requests.get(
             f"https://fchart.stock.naver.com/sise.nhn?symbol={code}&timeframe=day&count={count}&requestType=0",
@@ -324,7 +323,6 @@ def fetch_daily_bars(code, count=80):
     except Exception as e:
         print(f"[fchart err {code}] {type(e).__name__}")
 
-    # 2) Naver sise_day HTML fallback
     pages = max(1, (count + 9) // 10)
     seen = set()
     for page in range(1, min(pages, 10) + 1):
@@ -353,7 +351,6 @@ def fetch_daily_bars(code, count=80):
         bars.sort(key=lambda x: x["date"])
         return bars
 
-    # 3) Yahoo Finance fallback
     for suffix in (".KS", ".KQ"):
         try:
             r = requests.get(
@@ -515,11 +512,11 @@ def build_switch_plan(holding_evals, top_cand):
 
 
 def fetch_naver_candidates():
-    """1순위: 네이버 모바일 시가총액 JSON API -> 2순위: sise_market_sum HTML."""
+    """1순위: 네이버 모바일 시가총액 JSON API(코스피 1~4p, 코스닥 1~3p) -> 2순위: sise_market_sum HTML."""
     cands = []
     seen = set()
-    for mkt in ("KOSPI", "KOSDAQ"):
-        for page in (1, 2):
+    for mkt, max_p in (("KOSPI", 4), ("KOSDAQ", 3)):
+        for page in range(1, max_p + 1):
             try:
                 r = requests.get(
                     f"https://m.stock.naver.com/api/stocks/marketValue/{mkt}?page={page}&pageSize=100",
@@ -545,9 +542,9 @@ def fetch_naver_candidates():
                 print(f"[m.stock err {mkt}] {type(e).__name__}")
 
     if cands:
-        return cands[:60]
+        return cands[:90]
 
-    for sosok, pages in ((0, 3), (1, 2)):
+    for sosok, pages in ((0, 4), (1, 3)):
         for page in range(1, pages + 1):
             try:
                 r = requests.get(
@@ -574,12 +571,13 @@ def fetch_naver_candidates():
                         cands.append({"code": code, "name": name, "price": px, "cap": cap, "roe": roe})
             except Exception:
                 continue
-    return cands[:60]
+    return cands[:90]
 
 
 def scan_breakout_candidates(kis_ctx=None, max_loss=MAX_LOSS_PER_TRADE):
+    """당일 바로 살 수 있는 종목(ready_hits) + 오늘 가장 점수 높은 1등 관심종목(best_watch)을 함께 반환."""
     pool = fetch_naver_candidates()
-    hits = []
+    chart_passed = []
     ma10_hits = []
     for c in pool:
         bars = fetch_daily_bars(c["code"], count=80)
@@ -602,7 +600,8 @@ def scan_breakout_candidates(kis_ctx=None, max_loss=MAX_LOSS_PER_TRADE):
             if min(lo[-3:]) <= ma10 * 1.015:
                 ma10_hits.append(c["name"])
 
-        if not (cur > op[-1] and cur >= ma20 and cur >= ma60 and ma20 > ma20_prev5 and ma60 > ma60_prev5):
+        # 기본 추세: 20일선·60일선 상승 중 & 60일선 위
+        if not (cur >= ma60 and ma20 > ma20_prev5 and ma60 > ma60_prev5):
             continue
 
         win = bars[-60:-1]
@@ -623,46 +622,94 @@ def scan_breakout_candidates(kis_ctx=None, max_loss=MAX_LOSS_PER_TRADE):
             continue
 
         confirm_line = max(b_high, ma20)
-        if cur < confirm_line or cur > confirm_line * 1.03:
-            continue
-        risk = cur - b_low
-        if risk <= 0 or (cur / b_low - 1) * 100 > 10.0:
-            continue
-        vmed = sorted(vol[-21:-1])[10] if len(vol) >= 21 else 0
-        if vmed > 0 and vol[-1] < vmed * 1.0:
+        risk = max(cur, confirm_line) - b_low
+        if risk <= 0 or (max(cur, confirm_line) / b_low - 1) * 100 > 12.0:
             continue
 
+        vmed = sorted(vol[-21:-1])[10] if len(vol) >= 21 else 0
+        vol_ok = not (vmed > 0 and vol[-1] < vmed * 1.0)
+        is_bull = cur > op[-1]
+        ready = bool(is_bull and cur >= confirm_line and cur <= confirm_line * 1.03 and vol_ok and (cur / b_low - 1) * 100 <= 10.0)
+
+        if cur < confirm_line:
+            status_txt = f"대기 ({int(round(confirm_line)):,}원 돌파 시)"
+        elif cur > confirm_line * 1.03:
+            status_txt = "눌림 대기 (급등 추격금지)"
+        elif not is_bull:
+            status_txt = "양봉 전환 대기"
+        elif not vol_ok:
+            status_txt = "거래량 부족 대기"
+        else:
+            status_txt = "오늘 매수검토"
+
+        chart_score = (
+            (10 if cur >= ma20 else 0)
+            + (10 if B_tight(b_low, a_low) else 5)
+            + (10 if ready else 0)
+            + (5 if vol_ok else 0)
+        )
+        chart_passed.append({
+            "c": c,
+            "cur": cur,
+            "b_low": b_low,
+            "confirm_line": confirm_line,
+            "risk": risk,
+            "ready": ready,
+            "status_txt": status_txt,
+            "chart_score": chart_score,
+        })
+
+    # 차트 상위 5개만 뉴스·재무·수급 정밀 조회 (속도 보호)
+    chart_passed.sort(key=lambda x: x["chart_score"], reverse=True)
+    ready_hits = []
+    watch_hits = []
+    for item in chart_passed[:5]:
+        c = item["c"]
         sn = fetch_stock_news_risk(c["code"])
         if sn.get("block"):
             continue
         fund = fetch_stock_fundamentals_naver(c["code"])
         if fund.get("ok") and fund.get("profitable") is False:
             continue
-
         fl = fetch_stock_flow_streak(c["code"], kis_ctx)
+
         roe_val = fund.get("roe") if fund.get("roe") is not None else c["roe"]
-        qty = max(1, int(max_loss // risk))
-        pref_low = confirm_line
-        pref_high = confirm_line * 1.013
-        score = roe_val + (10 if fl.get("foreign_3d") else 0) + (10 if fl.get("inst_3d") else 0) + (5 if sn.get("pos_hits") else 0)
-        hits.append({
+        qty = max(1, int(max_loss // item["risk"]))
+        pref_low = item["confirm_line"]
+        pref_high = item["confirm_line"] * 1.013
+        entry_ref = item["cur"] if item["ready"] else pref_low
+        score = item["chart_score"] + min(20.0, max(0.0, roe_val)) + (10 if fl.get("foreign_3d") else 0) + (10 if fl.get("inst_3d") else 0) + (5 if sn.get("pos_hits") else 0)
+
+        rec = {
             "code": c["code"],
             "name": c["name"],
-            "price": cur,
+            "price": item["cur"],
             "pref_low": pref_low,
             "pref_high": pref_high,
-            "stop": b_low,
-            "target2r": cur + 2 * risk,
+            "stop": item["b_low"],
+            "target2r": entry_ref + 2 * (entry_ref - item["b_low"]),
             "qty": qty,
-            "est_amt": int(round(qty * cur)),
-            "est_loss": int(round(qty * risk)),
+            "est_amt": int(round(qty * entry_ref)),
+            "est_loss": int(round(qty * (entry_ref - item["b_low"]))),
+            "ready": item["ready"],
+            "status_txt": item["status_txt"],
             "fund": fund,
             "sn": sn,
             "fl": fl,
             "score": score,
-        })
-    hits.sort(key=lambda x: x["score"], reverse=True)
-    return hits[:2], len(pool), ma10_hits[:3]
+        }
+        watch_hits.append(rec)
+        if item["ready"]:
+            ready_hits.append(rec)
+
+    ready_hits.sort(key=lambda x: x["score"], reverse=True)
+    watch_hits.sort(key=lambda x: x["score"], reverse=True)
+    best_watch = watch_hits[0] if watch_hits else None
+    return ready_hits[:2], best_watch, len(pool), ma10_hits[:3]
+
+
+def B_tight(b_low, a_low):
+    return a_low > 0 and b_low <= a_low * 1.12
 
 
 def send_telegram(text, parse_mode="HTML"):
@@ -682,6 +729,17 @@ def send_telegram(text, parse_mode="HTML"):
     )
     print(f"Telegram status={r.status_code}")
     return r.status_code == 200
+
+
+def _format_candidate_block(x, prefix="•"):
+    ftag = "외인·기관 매수" if (x["fl"].get("foreign_3d") and x["fl"].get("inst_3d")) else ("외국인 매수" if x["fl"].get("foreign_3d") else ("기관 매수" if x["fl"].get("inst_3d") else "수급 보통"))
+    fund_tag = "흑자기업" if (x["fund"].get("ok") and x["fund"].get("profitable")) else "재무확인 필요"
+    return (
+        f"{prefix} <b>{_esc(x['name'])}</b>({x['code']}) {int(round(x['price'])):,}원 [{_esc(x['status_txt'])}]\n"
+        f"  {fund_tag} · {ftag} | 추천 매수가 {int(round(x['pref_low'])):,}~{int(round(x['pref_high'])):,}원\n"
+        f"  손절가 {int(round(x['stop'])):,}원 (깨면 매도) / 목표가 {int(round(x['target2r'])):,}원\n"
+        f"  권장 {x['qty']}주 (약 {x['est_amt'] // 10000:,}만원 · 손절시 -{x['est_loss']:,}원)"
+    )
 
 
 def run_daily():
@@ -769,24 +827,20 @@ def run_daily():
             f"  내 수익률 {avg_ret} | {trend_txt}{extra_str}{cut7_tag}"
         )
 
-    cands, pool_n, ma10_hits = scan_breakout_candidates(kis_ctx, max_loss=MAX_LOSS_PER_TRADE)
+    ready_hits, best_watch, pool_n, ma10_hits = scan_breakout_candidates(kis_ctx, max_loss=MAX_LOSS_PER_TRADE)
     blocked = bool(us.get("block") or mnews.get("block") or k_val == 0)
 
-    lines.extend(["", f"<b>2. 새로 살 만한 종목</b> ({pool_n}개 확인)"])
-    if cands:
+    lines.extend(["", f"<b>2. 오늘의 1등 종목 요약</b> ({pool_n}개 확인)"])
+    if ready_hits:
         if blocked:
             lines.append("  (오늘은 시장이 약해 참고만 하세요)")
-        for x in cands:
-            ftag = "외인·기관 매수" if (x["fl"].get("foreign_3d") and x["fl"].get("inst_3d")) else ("외국인 매수" if x["fl"].get("foreign_3d") else ("기관 매수" if x["fl"].get("inst_3d") else "수급 보통"))
-            fund_tag = "흑자기업" if (x["fund"].get("ok") and x["fund"].get("profitable")) else "재무확인 필요"
-            lines.append(
-                f"• <b>{_esc(x['name'])}</b>({x['code']}) {int(round(x['price'])):,}원 [{fund_tag} · {ftag}]\n"
-                f"  추천 매수가 {int(round(x['pref_low'])):,}~{int(round(x['pref_high'])):,}원\n"
-                f"  손절가 {int(round(x['stop'])):,}원 (깨면 매도) / 목표가 {int(round(x['target2r'])):,}원\n"
-                f"  권장 {x['qty']}주 (약 {x['est_amt'] // 10000:,}만원 · 손절시 -{x['est_loss']:,}원)"
-            )
+        for idx, x in enumerate(ready_hits):
+            lines.append(_format_candidate_block(x, prefix="🥇" if idx == 0 else "•"))
+    elif best_watch:
+        lines.append("  (오늘 바로 살 종목은 없고, 현재 가장 유망한 1등 관찰 종목입니다)")
+        lines.append(_format_candidate_block(best_watch, prefix="🥇"))
     else:
-        lines.append("• 조건에 맞는 종목 없음")
+        lines.append("• 오늘은 차트·재무 기준에 맞는 종목이 없습니다.")
 
     if ma10_hits:
         lines.append(f"• 단기 반등 후보: {_esc(', '.join(ma10_hits))}")
@@ -794,7 +848,7 @@ def run_daily():
         lines.append(f"• 호재·수급 포착: {_esc(', '.join(lead_hits))}")
 
     lines.append("")
-    switch = build_switch_plan(holding_evals, cands[0]) if (not blocked and cands) else None
+    switch = build_switch_plan(holding_evals, ready_hits[0]) if (not blocked and ready_hits) else None
     if switch:
         lines.append(
             f"<b>3. 갈아타기 제안</b>\n"
@@ -804,6 +858,8 @@ def run_daily():
     elif blocked:
         why = "국내 시장이 하락 흐름" if k_val == 0 else "간밤 미국장·뉴스 충격"
         lines.append(f"<b>3. 오늘 할 일</b>: ⚠️ {why}이라 새 매수와 갈아타기는 쉽니다. 보유 종목만 위 상태대로 지켜보세요.")
+    elif best_watch and not ready_hits:
+        lines.append(f"<b>3. 오늘 할 일</b>: 🥇 1등 종목(<b>{_esc(best_watch['name'])}</b>)은 아직 '{_esc(best_watch['status_txt'])}' 상태입니다. 추천 매수가에 올 때까지 기다리세요.")
     else:
         lines.append("<b>3. 오늘 할 일</b>: 시장은 괜찮지만 딱 맞는 새 종목이 없습니다. 기존 종목만 지켜보며 기다리세요.")
 
