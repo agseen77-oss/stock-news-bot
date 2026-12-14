@@ -952,11 +952,13 @@ def run_daily():
             lead_hits.append(f"{h['name']}(기관)")
 
         extra_str = (" · " + ", ".join(_esc(t) for t in extra_tags)) if extra_tags else ""
-        holding_blocks.append(
+        urgent_flag = 1 if (weak_score >= 100 or weak_score == 0 and h.get("target") or cut7_tag) else 0
+        holding_blocks.append((
+            (urgent_flag, weak_score, eval_amt),
             f"• <b>{_esc(h['name'])}</b> {px_txt} ({dp_txt}) [{fb_txt}]\n"
             f"  {qty:,}주 · 평단 {avg_str} · 평가 {eval_str}\n"
             f"  손익 {pnl_str} | {trend_txt}{extra_str}{cut7_tag}"
-        )
+        ))
 
     msg1_lines = [
         f"<b>[스탁콤파스 1/2 · 내 보유 {len(holdings)}종목] {now.strftime('%m-%d %H:%M')}</b>",
@@ -971,7 +973,8 @@ def run_daily():
             f"• 총 손익 <b>{total_pnl:+,}원 ({total_ret:+.1f}%)</b> | 오늘 <b>{total_day_pnl:+,}원</b>",
         ])
     msg1_lines.append("")
-    msg1_lines.append("\n\n".join(holding_blocks))
+    holding_blocks.sort(key=lambda item: item[0], reverse=True)
+    msg1_lines.append("\n\n".join(blk for _, blk in holding_blocks))
 
     if lead_hits:
         msg1_lines.extend(["", f"• 호재·수급 포착: {_esc(', '.join(lead_hits))}"])
@@ -984,7 +987,7 @@ def run_daily():
         f"<b>[스탁콤파스 2/2 · 시장 &amp; 오늘의 1등] {now.strftime('%m-%d %H:%M')}</b>",
         "",
         "<b>1. 오늘 시장 분위기</b>",
-        f"• 미국: {_esc(us.get('summary'))} [{us_tag}]",
+        f"• 미국 [{us_tag}]: {_esc(us.get('summary'))}",
         f"• 뉴스: {news_tag}",
         f"• 국내: 코스피 {k_txt} / 코스닥 {q_txt}",
     ]
