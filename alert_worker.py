@@ -876,21 +876,13 @@ def run_daily():
     us_tag = "⚠️하락주의" if us.get("block") else ("🟡조심" if us.get("level") == "주의" else ("🟢좋음" if us.get("level") == "우호" else "무난"))
     news_tag = "⚠️큰 뉴스" if mnews.get("block") else ("🟡조심" if mnews.get("level") == "주의" else "특이사항 없음")
 
-    lines = [
-        f"<b>[스탁콤파스] {now.strftime('%m-%d %H:%M')}</b>",
-        "",
-        "<b>0. 오늘 시장 분위기</b>",
-        f"• 미국: {_esc(us.get('summary'))} [{us_tag}]",
-        f"• 뉴스: {news_tag}",
-        f"• 국내: 코스피 {k_txt} / 코스닥 {q_txt}",
-    ]
-    if mnews.get("high_hits"):
-        lines.append(f"  └ 주의 뉴스: {_esc(mnews['high_hits'][0]['title'][:42])}")
-
     kis_ctx = get_kis_token()
     lead_hits = []
     holding_evals = []
-    lines.extend(["", f"<b>1. 내 보유 {len(holdings)}종목</b>"])
+    msg1_lines = [
+        f"<b>[스탁콤파스 1/2 · 내 보유 {len(holdings)}종목] {now.strftime('%m-%d %H:%M')}</b>",
+        "",
+    ]
 
     for h in holdings:
         snap = fetch_stock_snapshot(h["code"], kis_ctx, buy_date=h.get("buy_date"))
@@ -943,48 +935,61 @@ def run_daily():
             lead_hits.append(f"{h['name']}(기관)")
 
         extra_str = (" · " + ", ".join(_esc(t) for t in extra_tags)) if extra_tags else ""
-        lines.append(
+        msg1_lines.append(
             f"• <b>{_esc(h['name'])}</b> {px_txt} ({dp_txt}{eval_txt}) [{fb_txt}]\n"
             f"  내 수익률 {avg_ret} | {trend_txt}{extra_str}{cut7_tag}"
         )
 
+    if lead_hits:
+        msg1_lines.extend(["", f"• 호재·수급 포착: {_esc(', '.join(lead_hits))}"])
+    send_telegram("\n".join(msg1_lines), parse_mode="HTML")
+
     ready_hits, best_watch, pool_n, ma10_hits = scan_breakout_candidates(kis_ctx, max_loss=MAX_LOSS_PER_TRADE)
     blocked = bool(us.get("block") or mnews.get("block") or k_val == 0)
 
-    lines.extend(["", f"<b>2. 오늘의 1등 종목 요약</b> ({pool_n}개 확인)"])
+    msg2_lines = [
+        f"<b>[스탁콤파스 2/2 · 시장 &amp; 오늘의 1등] {now.strftime('%m-%d %H:%M')}</b>",
+        "",
+        "<b>1. 오늘 시장 분위기</b>",
+        f"• 미국: {_esc(us.get('summary'))} [{us_tag}]",
+        f"• 뉴스: {news_tag}",
+        f"• 국내: 코스피 {k_txt} / 코스닥 {q_txt}",
+    ]
+    if mnews.get("high_hits"):
+        msg2_lines.append(f"  └ 주의 뉴스: {_esc(mnews['high_hits'][0]['title'][:42])}")
+
+    msg2_lines.extend(["", f"<b>2. 오늘의 1등 종목 요약</b> ({pool_n}개 확인)"])
     if ready_hits:
         if blocked:
-            lines.append("  (오늘은 시장이 약해 참고만 하세요)")
+            msg2_lines.append("  (오늘은 시장이 약해 참고만 하세요)")
         for idx, x in enumerate(ready_hits):
-            lines.append(_format_candidate_block(x, prefix="🥇" if idx == 0 else "•"))
+            msg2_lines.append(_format_candidate_block(x, prefix="🥇" if idx == 0 else "•"))
     elif best_watch:
-        lines.append("  (오늘 바로 살 종목은 없고, 현재 가장 유망한 1등 관찰 종목입니다)")
-        lines.append(_format_candidate_block(best_watch, prefix="🥇"))
+        msg2_lines.append("  (오늘 바로 살 종목은 없고, 현재 가장 유망한 1등 관찰 종목입니다)")
+        msg2_lines.append(_format_candidate_block(best_watch, prefix="🥇"))
     else:
-        lines.append("• 오늘은 차트·재무 기준에 맞는 종목이 없습니다.")
+        msg2_lines.append("• 오늘은 차트·재무 기준에 맞는 종목이 없습니다.")
 
     if ma10_hits:
-        lines.append(f"• 단기 반등 후보: {_esc(', '.join(ma10_hits))}")
-    if lead_hits:
-        lines.append(f"• 호재·수급 포착: {_esc(', '.join(lead_hits))}")
+        msg2_lines.append(f"• 단기 반등 후보: {_esc(', '.join(ma10_hits))}")
 
-    lines.append("")
+    msg2_lines.append("")
     switch = build_switch_plan(holding_evals, ready_hits[0]) if (not blocked and ready_hits) else None
     if switch:
-        lines.append(
+        msg2_lines.append(
             f"<b>3. 갈아타기 제안</b>\n"
             f"• <b>{_esc(switch['sell_name'])}</b> [{switch['sell_reason']}] {switch['sell_pct']}%({switch['sell_qty']}주 · 약 {switch['sell_amt'] // 10000:,}만원) 팔아서\n"
             f"  → <b>{_esc(switch['buy_name'])}</b> {switch['buy_qty']}주(약 {switch['buy_amt'] // 10000:,}만원 · 손절시 -{switch['est_loss']:,}원) 교체 검토"
         )
     elif blocked:
         why = "국내 시장이 하락 흐름" if k_val == 0 else "간밤 미국장·뉴스 충격"
-        lines.append(f"<b>3. 오늘 할 일</b>: ⚠️ {why}이라 새 매수와 갈아타기는 쉽니다. 보유 종목만 위 상태대로 지켜보세요.")
+        msg2_lines.append(f"<b>3. 오늘 할 일</b>: ⚠️ {why}이라 새 매수와 갈아타기는 쉽니다. 보유 종목만 위 상태대로 지켜보세요.")
     elif best_watch and not ready_hits:
-        lines.append(f"<b>3. 오늘 할 일</b>: 🥇 1등 종목(<b>{_esc(best_watch['name'])}</b>)은 아직 '{_esc(best_watch['status_txt'])}' 상태입니다. 추천 매수가에 올 때까지 기다리세요.")
+        msg2_lines.append(f"<b>3. 오늘 할 일</b>: 🥇 1등 종목(<b>{_esc(best_watch['name'])}</b>)은 아직 '{_esc(best_watch['status_txt'])}' 상태입니다. 추천 매수가에 올 때까지 기다리세요.")
     else:
-        lines.append("<b>3. 오늘 할 일</b>: 시장은 괜찮지만 딱 맞는 새 종목이 없습니다. 기존 종목만 지켜보며 기다리세요.")
+        msg2_lines.append("<b>3. 오늘 할 일</b>: 시장은 괜찮지만 딱 맞는 새 종목이 없습니다. 기존 종목만 지켜보며 기다리세요.")
 
-    send_telegram("\n".join(lines), parse_mode="HTML")
+    send_telegram("\n".join(msg2_lines), parse_mode="HTML")
 
     top_for_chart = ready_hits[0] if ready_hits else best_watch
     if top_for_chart:
