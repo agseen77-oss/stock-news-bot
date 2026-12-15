@@ -60,6 +60,146 @@ STOCK_WARN_KEYWORDS = ["감자", "블록딜", "지분 매각", "실적 부진", 
 STOCK_POSITIVE_KEYWORDS = ["대규모 수주", "공급계약", "단일판매", "흑자전환", "사상 최대", "호실적", "어닝서프라이즈", "자사주 매입", "자사주 소각", "배당 확대", "FDA", "임상 성공", "특허"]
 
 
+REC_LOG_PATH = Path(__file__).with_name("recommendation_log.json")
+
+
+def load_rec_log():
+    if not REC_LOG_PATH.exists():
+        return []
+    try:
+        data = json.loads(REC_LOG_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def save_rec_log(records):
+    try:
+        REC_LOG_PATH.write_text(json.dumps(records[-200:], ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception as e:
+        print(f"[rec_log save err] {type(e).__name__}")
+
+
+def update_rec_log_and_feedback(new_pick, market_blocked, kis_ctx=None):
+    """이전 추천주들의 목표가/손절가 도달 여부를 추적하고 오늘의 1등 종목을 기록."""
+    today_iso = now_kst().strftime("%Y-%m-%d")
+    records = load_rec_log()
+
+    for rec in records:
+        if rec.get("status") != "OPEN":
+            continue
+        code = str(rec.get("code") or "").zfill(6)
+        entry = float(rec.get("entry_price") or 0)
+        stop = float(rec.get("stop") or 0)
+        target = float(rec.get("target") or 0)
+        if not code or entry <= 0:
+            continue
+        bars = fetch_daily_bars(code, count=30)
+        if not bars:
+            continue
+        after_bars = [b for b in bars if b["date"] > rec.get("date", "")]
+        cur_px = bars[-1]["close"]
+        if after_bars:
+            for b in after_bars:
+                if stop > 0 and b["low"] <= stop:
+                    rec["status"] = "LOSS"
+                    rec["exit_date"] = b["date"]
+                    rec["exit_price"] = stop
+                    rec["last_price"] = stop
+                    rec["last_ret_pct"] = round((stop / entry - 1) * 100, 2)
+                    break
+                if target > 0 and b["high"] >= target:
+                    rec["status"] = "WIN"
+                    rec["exit_date"] = b["date"]
+                    rec["exit_price"] = target
+                    rec["last_price"] = target
+                    rec["last_ret_pct"] = round((target / entry - 1) * 100, 2)
+                    break
+            if rec["status"] == "OPEN":
+                rec["last_price"] = cur_px
+                rec["last_ret_pct"] = round((cur_px / entry - 1) * 100, 2)
+                if len(after_bars) >= 20:
+                    rec["status"] = "EXPIRED"
+                    rec["exit_date"] = bars[-1]["date"]
+                    rec["exit_price"] = cur_px
+        else:
+            rec["last_price"] = cur_px
+            rec["last_ret_pct"] = round((cur_px / entry - 1) * 100, 2)
+
+    if new_pick and new_pick.get("price"):
+        code = str(new_pick["code"]).zfill(6)
+        existing = next((r for r in records if r.get("date") == today_iso and r.get("code") == code), None)
+        fl = new_pick.get("fl") or {}
+        fund = new_pick.get("fund") or {}
+        payload = {
+            "date": today_iso,
+            "code": code,
+            "name": new_pick["name"],
+            "mode": "buy" if (new_pick.get("ready") and not market_blocked) else "watch",
+            "market_blocked": bool(market_blocked),
+            "entry_price": int(round(new_pick["price"])),
+            "pref_low": int(round(new_pick["pref_low"])),
+            "stop": int(round(new_pick["stop"])),
+            "target": int(round(new_pick["target2r"])),
+            "vol_ratio": round(float(new_pick.get("vol_ratio") or 0), 2),
+            "vol_surge": bool(new_pick.get("vol_surge")),
+            "near_high": bool(new_pick.get("near_high")),
+            "foreign_3d": bool(fl.get("foreign_3d")),
+            "inst_3d": bool(fl.get("inst_3d")),
+            "per": fund.get("per"),
+            "status": "OPEN",
+            "last_price": int(round(new_pick["price"])),
+            "last_ret_pct": 0.0,
+        }
+        if existing is not None:
+            if existing.get("status") == "OPEN":
+                existing.update(payload)
+        else:
+            records.append(payload)
+
+    save_rec_log(records)
+
+    buy_w = sum(1 for r in records if r.get("mode") == "buy" and r.get("status") == "WIN")
+    buy_l = sum(1 for r in records if r.get("mode") == "buy" and r.get("status") == "LOSS")
+    watch_w = sum(1 for r in records if r.get("mode") != "buy" and r.get("status") == "WIN")
+    watch_l = sum(1 for r in records if r.get("mode") != "buy" and r.get("status") == "LOSS")
+
+    buy_txt = f"<b>{buy_w / (buy_w + buy_l) * 100:.0f}%</b> ({buy_w}승 {buy_l}패)" if (buy_w + buy_l) > 0 else "대기중"
+    watch_txt = f"<b>{watch_w / (watch_w + watch_l) * 100:.0f}%</b> ({watch_w}승 {watch_l}패)" if (watch_w + watch_l) > 0 else "집계중"
+
+    lines = [
+        "<b>📈 추천주 추적 &amp; 정확도</b>",
+        f"• 공식 매수추천: {buy_txt} | 관찰 참고: {watch_txt}",
+    ]
+
+    past = [r for r in records if r.get("date") != today_iso]
+    shown = 0
+    for r in reversed(past):
+        st = r.get("status")
+        ret = float(r.get("last_ret_pct") or 0.0)
+        d_short = str(r.get("date") or "")[5:]
+        m_tag = "[매수]" if r.get("mode") == "buy" else "[관찰]"
+        if st == "WIN":
+            lines.append(f"• 🎯 {m_tag} <b>{_esc(r['name'])}</b>({d_short}) 목표가 달성! ({ret:+.1f}%)")
+        elif st == "LOSS":
+            lines.append(f"• ⛔ {m_tag} <b>{_esc(r['name'])}</b>({d_short}) 손절가 이탈 ({ret:+.1f}%)")
+        elif st == "OPEN":
+            entry = float(r.get("entry_price") or 0)
+            tgt = float(r.get("target") or 0)
+            cur = float(r.get("last_price") or entry)
+            rem = ((tgt / cur - 1) * 100) if (cur > 0 and tgt > 0) else 0.0
+            lines.append(f"• {m_tag} <b>{_esc(r['name'])}</b>({d_short}) 진행중 {ret:+.1f}% (목표까지 {rem:+.1f}%)")
+        else:
+            continue
+        shown += 1
+        if shown >= 3:
+            break
+
+    if shown == 0:
+        lines.append("• 오늘 추천주부터 자동 추적이 시작됩니다.")
+    return "\n".join(lines)
+
+
 def now_kst():
     return datetime.now(KST)
 
@@ -1204,6 +1344,10 @@ def run_daily():
         brief_txt = _build_stock_briefing(top_for_brief, fetch_company_brief(top_for_brief["code"]))
         if brief_txt:
             msg2_lines.extend(["", brief_txt])
+
+    rec_fb = update_rec_log_and_feedback(top_for_brief, blocked, kis_ctx)
+    if rec_fb:
+        msg2_lines.extend(["", rec_fb])
 
     msg2_lines.append("")
     switch = build_switch_plan(holding_evals, ready_hits[0]) if (not blocked and ready_hits) else None
