@@ -203,9 +203,9 @@ def fetch_stock_news_risk(code):
                 pos.append({"title": t, "keywords": pk})
         block = len(crit) >= 1
         level = "매수보류" if block else ("주의" if len(warn) >= 2 else ("우호" if len(pos) >= 1 else "정상"))
-        return {"ok": True, "level": level, "critical_hits": crit[:2], "warn_hits": warn[:2], "pos_hits": pos[:2], "block": block}
+        return {"ok": True, "level": level, "critical_hits": crit[:2], "warn_hits": warn[:2], "pos_hits": pos[:2], "titles": titles[:3], "block": block}
     except Exception:
-        return {"ok": False, "level": "확인불가", "critical_hits": [], "warn_hits": [], "pos_hits": [], "block": False}
+        return {"ok": False, "level": "확인불가", "critical_hits": [], "warn_hits": [], "pos_hits": [], "titles": [], "block": False}
 
 
 def fetch_stock_fundamentals_naver(code):
@@ -233,11 +233,127 @@ def fetch_stock_fundamentals_naver(code):
                 roe = nums[-1]
 
         if per is None and roe is None:
+            try:
+                mr = requests.get(f"https://m.stock.naver.com/api/stock/{code}/integration", headers=HEADERS, timeout=5)
+                if mr.status_code == 200:
+                    for info in (mr.json().get("totalInfos") or []):
+                        k = str(info.get("code") or info.get("key") or "").upper()
+                        v = _to_num(info.get("value"))
+                        if k == "PER" and v is not None:
+                            per = v
+                        elif k == "ROE" and v is not None:
+                            roe = v
+            except Exception:
+                pass
+        if per is None and roe is None:
             return {"ok": False, "profitable": None, "per": None, "roe": None}
         profitable = ((per is None or per > 0) and (roe is None or roe > 0))
         return {"ok": True, "profitable": profitable, "per": per, "roe": roe}
     except Exception:
         return {"ok": False, "profitable": None, "per": None, "roe": None}
+
+
+def fetch_company_brief(code):
+    """네이버 금융에서 업종·기업개요·증권사 목표주가를 조회."""
+    code = str(code).zfill(6)
+    industry, summary, consensus_target = None, None, None
+    try:
+        r = requests.get(f"https://finance.naver.com/item/main.naver?code={code}", headers=HEADERS, timeout=6)
+        if r.status_code == 200:
+            text = r.content.decode("euc-kr", "ignore")
+            ind_m = re.search(r"업종명\s*:\s*<a[^>]*>([^<]+)</a>", text)
+            if not ind_m:
+                ind_m = re.search(r'<h4[^>]*class="h_sub[^"]*"[^>]*>.*?<a[^>]*>([^<]+)</a>', text, re.S)
+            if ind_m:
+                industry = html.unescape(re.sub(r"\s+", " ", ind_m.group(1))).strip()
+
+            sum_m = re.search(r'<div[^>]+id="summary_info"[^>]*>(.*?)</div>', text, re.S | re.I)
+            if sum_m:
+                ps = [html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", p))).strip() for p in re.findall(r"<p[^>]*>(.*?)</p>", sum_m.group(1), re.S | re.I)]
+                raw_sum = " ".join(p for p in ps if p)
+                if raw_sum:
+                    sents = [s.strip() for s in re.split(r"(?<=[.다])\s+", raw_sum) if s.strip()]
+                    picked = ""
+                    for s in sents[:2]:
+                        if len(picked) + len(s) <= 135:
+                            picked = (picked + " " + s).strip()
+                        else:
+                            break
+                    summary = picked or (raw_sum[:130].rstrip() + "…")
+
+            tgt_m = re.search(r"목표주가[^0-9]{0,40}([0-9,]{4,9})", text)
+            if tgt_m:
+                tv = _to_num(tgt_m.group(1))
+                if tv and tv > 0:
+                    consensus_target = tv
+    except Exception:
+        pass
+
+    if consensus_target is None:
+        try:
+            mr = requests.get(f"https://m.stock.naver.com/api/stock/{code}/integration", headers=HEADERS, timeout=5)
+            if mr.status_code == 200:
+                ci = mr.json().get("consensusInfo") or {}
+                tv = _to_num(ci.get("priceTargetMean"))
+                if tv and tv > 0:
+                    consensus_target = tv
+        except Exception:
+            pass
+
+    return {"industry": industry, "summary": summary, "consensus_target": consensus_target}
+
+
+def _build_stock_briefing(cand, brief):
+    """1등 종목에 대한 쉬운 기업 브리핑(사업·추천이유·뉴스·기대목표가) 생성."""
+    if not cand:
+        return ""
+    parts = [f"<b>📋 {_esc(cand['name'])} 기업 브리핑</b>"]
+    ind = (brief or {}).get("industry")
+    summ = (brief or {}).get("summary")
+    if summ:
+        ind_prefix = f"[{_esc(ind)}] " if ind else ""
+        parts.append(f"• <b>어떤 회사</b>: {ind_prefix}{_esc(summ)}")
+    elif ind:
+        parts.append(f"• <b>업종</b>: {_esc(ind)}")
+
+    reasons = ["160일 바닥 다진 뒤 추세선 돌파"]
+    if cand.get("vol_surge"):
+        reasons.append(f"거래량 평소 {cand.get('vol_ratio', 0):.1f}배 폭발")
+    if cand.get("near_high"):
+        reasons.append("신고가 부근 매물 돌파")
+    fl = cand.get("fl") or {}
+    if fl.get("foreign_3d") and fl.get("inst_3d"):
+        reasons.append("외국인·기관 3일 연속 동반 매수")
+    elif fl.get("foreign_3d"):
+        reasons.append("외국인 3일 연속 매수")
+    elif fl.get("inst_3d"):
+        reasons.append("기관 3일 연속 매수")
+    fund = cand.get("fund") or {}
+    if fund.get("ok") and fund.get("profitable"):
+        ft = "흑자기업"
+        if fund.get("per"):
+            ft += f"(PER {fund['per']:.1f}배)"
+        reasons.append(ft)
+    parts.append(f"• <b>추천 이유</b>: {', '.join(reasons)}")
+
+    titles = ((cand.get("sn") or {}).get("titles") or [])[:2]
+    if titles:
+        parts.append(f"• <b>최근 뉴스</b>: {_esc(titles[0][:44])}")
+        if len(titles) > 1:
+            parts.append(f"  └ {_esc(titles[1][:44])}")
+    else:
+        parts.append("• <b>최근 뉴스</b>: 특이 악재·공시 없음")
+
+    px = cand.get("price") or 0
+    t2r = cand.get("target2r") or 0
+    upside_2r = ((t2r / px - 1) * 100) if (px > 0 and t2r > 0) else 0
+    outlook_txt = f"단기 매매 목표 {int(round(t2r)):,}원({upside_2r:+.1f}%)"
+    ct = (brief or {}).get("consensus_target")
+    if ct and px > 0 and ct > px:
+        up_c = (ct / px - 1) * 100
+        outlook_txt += f" / 증권가 평균 목표 {int(round(ct)):,}원({up_c:+.1f}%)"
+    parts.append(f"• <b>전망·기대치</b>: {outlook_txt}")
+    return "\n".join(parts)
 
 
 def fetch_stock_flow_streak(code, kis_ctx=None):
@@ -480,7 +596,7 @@ def build_switch_plan(holding_evals, top_cand):
     """가장 약한 보유주를 일부/전량 매도해 신규 후보로 갈아타는 자금 계산."""
     if not holding_evals or not top_cand:
         return None
-    valid = [x for x in holding_evals if x.get("price") and x.get("qty", 0) > 0 and x["weak_score"] > 0]
+    valid = [x for x in holding_evals if x.get("kind") != "ETF" and x.get("price") and x.get("qty", 0) > 0 and x["weak_score"] > 0]
     if not valid:
         return None
     weakest = max(valid, key=lambda x: (x["weak_score"], x["eval_amt"]))
@@ -713,6 +829,8 @@ def scan_breakout_candidates(kis_ctx=None, max_loss=MAX_LOSS_PER_TRADE):
         if sn.get("block"):
             continue
         fund = fetch_stock_fundamentals_naver(c["code"])
+        if not fund.get("ok") and c.get("roe"):
+            fund = {"ok": True, "profitable": bool(c["roe"] > 0), "per": None, "roe": c["roe"]}
         if fund.get("ok") and fund.get("profitable") is False:
             continue
         fl = fetch_stock_flow_streak(c["code"], kis_ctx)
@@ -946,6 +1064,7 @@ def run_daily():
         fb_txt, weak_score = eval_holding_feedback(h, snap, sn, fl)
         holding_evals.append({
             "name": h["name"],
+            "kind": h.get("kind", "개별주"),
             "qty": qty,
             "price": px,
             "eval_amt": eval_amt,
@@ -983,11 +1102,12 @@ def run_daily():
     if total_cost > 0:
         total_pnl = total_eval - total_cost
         total_ret = (total_eval / total_cost - 1) * 100
+        day_label = "전일" if now.hour < 9 else "오늘"
         msg1_lines.extend([
             "",
             f"💰 <b>계좌 요약</b>",
             f"• 총 평가 <b>{total_eval:,}원</b> (매입 {total_cost:,}원)",
-            f"• 총 손익 <b>{total_pnl:+,}원 ({total_ret:+.1f}%)</b> | 오늘 <b>{total_day_pnl:+,}원</b>",
+            f"• 총 손익 <b>{total_pnl:+,}원 ({total_ret:+.1f}%)</b> | {day_label} <b>{total_day_pnl:+,}원</b>",
         ])
     msg1_lines.append("")
     holding_blocks.sort(key=lambda item: item[0], reverse=True)
@@ -1025,6 +1145,12 @@ def run_daily():
 
     if ma10_hits:
         msg2_lines.append(f"• 단기 반등 후보: {_esc(', '.join(ma10_hits))}")
+
+    top_for_brief = ready_hits[0] if ready_hits else best_watch
+    if top_for_brief:
+        brief_txt = _build_stock_briefing(top_for_brief, fetch_company_brief(top_for_brief["code"]))
+        if brief_txt:
+            msg2_lines.extend(["", brief_txt])
 
     msg2_lines.append("")
     switch = build_switch_plan(holding_evals, ready_hits[0]) if (not blocked and ready_hits) else None
@@ -1088,6 +1214,9 @@ def run_intraday():
             hits.append("")
             hits.append("🚀 <b>장중 매수 초입 포착</b> (코스피 상승 흐름 · 추격금지 구간 이내)")
             hits.append(_format_candidate_block(intra_pick, prefix="🥇"))
+            brief_txt = _build_stock_briefing(intra_pick, fetch_company_brief(intra_pick["code"]))
+            if brief_txt:
+                hits.extend(["", brief_txt])
 
     if hits:
         send_telegram(f"<b>[스탁콤파스 장중 알림] {now.strftime('%H:%M')}</b>\n\n" + "\n".join(hits), parse_mode="HTML")
