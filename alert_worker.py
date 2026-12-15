@@ -253,15 +253,31 @@ def fetch_stock_fundamentals_naver(code):
         return {"ok": False, "profitable": None, "per": None, "roe": None}
 
 
+def _trim_company_summary(raw_sum):
+    raw_sum = html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", raw_sum or ""))).strip()
+    if not raw_sum:
+        return None
+    sents = [s.strip() for s in re.split(r"(?<=[.다])\s+", raw_sum) if s.strip()]
+    picked = ""
+    for s in sents[:2]:
+        if len(picked) + len(s) <= 135:
+            picked = (picked + " " + s).strip()
+        else:
+            break
+    return picked or (raw_sum[:130].rstrip() + "…")
+
+
 def fetch_company_brief(code):
-    """네이버 금융에서 업종·기업개요·증권사 목표주가를 조회."""
+    """네이버 금융 PC/모바일 API에서 업종·기업개요·증권사 목표주가를 조회."""
     code = str(code).zfill(6)
     industry, summary, consensus_target = None, None, None
     try:
         r = requests.get(f"https://finance.naver.com/item/main.naver?code={code}", headers=HEADERS, timeout=6)
         if r.status_code == 200:
             text = r.content.decode("euc-kr", "ignore")
-            ind_m = re.search(r"업종명\s*:\s*<a[^>]*>([^<]+)</a>", text)
+            ind_m = re.search(r'sise_group_detail\.naver\?type=upjong[^>]*>([^<]+)</a>', text)
+            if not ind_m:
+                ind_m = re.search(r"업종명\s*:\s*<a[^>]*>([^<]+)</a>", text)
             if not ind_m:
                 ind_m = re.search(r'<h4[^>]*class="h_sub[^"]*"[^>]*>.*?<a[^>]*>([^<]+)</a>', text, re.S)
             if ind_m:
@@ -270,16 +286,8 @@ def fetch_company_brief(code):
             sum_m = re.search(r'<div[^>]+id="summary_info"[^>]*>(.*?)</div>', text, re.S | re.I)
             if sum_m:
                 ps = [html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", p))).strip() for p in re.findall(r"<p[^>]*>(.*?)</p>", sum_m.group(1), re.S | re.I)]
-                raw_sum = " ".join(p for p in ps if p)
-                if raw_sum:
-                    sents = [s.strip() for s in re.split(r"(?<=[.다])\s+", raw_sum) if s.strip()]
-                    picked = ""
-                    for s in sents[:2]:
-                        if len(picked) + len(s) <= 135:
-                            picked = (picked + " " + s).strip()
-                        else:
-                            break
-                    summary = picked or (raw_sum[:130].rstrip() + "…")
+                raw_sum = " ".join(p for p in ps if p) or sum_m.group(1)
+                summary = _trim_company_summary(raw_sum)
 
             tgt_m = re.search(r"목표주가[^0-9]{0,40}([0-9,]{4,9})", text)
             if tgt_m:
@@ -289,14 +297,37 @@ def fetch_company_brief(code):
     except Exception:
         pass
 
-    if consensus_target is None:
+    if summary is None or industry is None or consensus_target is None:
         try:
             mr = requests.get(f"https://m.stock.naver.com/api/stock/{code}/integration", headers=HEADERS, timeout=5)
             if mr.status_code == 200:
-                ci = mr.json().get("consensusInfo") or {}
-                tv = _to_num(ci.get("priceTargetMean"))
-                if tv and tv > 0:
-                    consensus_target = tv
+                js = mr.json()
+                if consensus_target is None:
+                    ci = js.get("consensusInfo") or {}
+                    tv = _to_num(ci.get("priceTargetMean"))
+                    if tv and tv > 0:
+                        consensus_target = tv
+                if summary is None:
+                    for key in ("corporateOverview", "companySummary", "summary", "overview"):
+                        if js.get(key):
+                            summary = _trim_company_summary(str(js[key]))
+                            if summary:
+                                break
+                if industry is None:
+                    ind_v = js.get("industryName") or ((js.get("industryCompareInfo") or [{}])[0].get("industryName") if isinstance(js.get("industryCompareInfo"), list) and js.get("industryCompareInfo") else None)
+                    if ind_v:
+                        industry = str(ind_v).strip()
+        except Exception:
+            pass
+
+    if industry is None:
+        try:
+            br = requests.get(f"https://m.stock.naver.com/api/stock/{code}/basic", headers=HEADERS, timeout=4)
+            if br.status_code == 200:
+                bjs = br.json()
+                ind_v = bjs.get("industryName") or bjs.get("sectorName")
+                if ind_v:
+                    industry = str(ind_v).strip()
         except Exception:
             pass
 
@@ -314,7 +345,7 @@ def _build_stock_briefing(cand, brief):
         ind_prefix = f"[{_esc(ind)}] " if ind else ""
         parts.append(f"• <b>어떤 회사</b>: {ind_prefix}{_esc(summ)}")
     elif ind:
-        parts.append(f"• <b>업종</b>: {_esc(ind)}")
+        parts.append(f"• <b>어떤 회사</b>: [{_esc(ind)}] 업종 상장사")
 
     reasons = ["160일 바닥 다진 뒤 추세선 돌파"]
     if cand.get("vol_surge"):
