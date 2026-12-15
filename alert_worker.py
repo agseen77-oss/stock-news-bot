@@ -320,6 +320,28 @@ def fetch_company_brief(code):
         except Exception:
             pass
 
+    if summary is None or industry is None:
+        try:
+            wr = requests.get(
+                f"https://navercomp.wisereport.co.kr/v2/company/c1010001.aspx?cmp_cd={code}",
+                headers=HEADERS,
+                timeout=6,
+            )
+            if wr.status_code == 200:
+                wtxt = wr.text
+                if summary is None:
+                    cm = re.search(r'<div[^>]+class="cmp_comment"[^>]*>(.*?)</div>', wtxt, re.S | re.I)
+                    if cm:
+                        lis = [re.sub(r"<[^>]+>", "", li).strip() for li in re.findall(r"<li[^>]*>(.*?)</li>", cm.group(1), re.S | re.I)]
+                        raw_w = " ".join(x for x in lis if x) or cm.group(1)
+                        summary = _trim_company_summary(raw_w)
+                if industry is None:
+                    wm = re.search(r"WICS\s*:\s*([^<\n|]+)", wtxt) or re.search(r"업종\s*[:：]\s*([^<\n|]+)", wtxt)
+                    if wm:
+                        industry = html.unescape(re.sub(r"\s+", " ", wm.group(1))).strip()
+        except Exception:
+            pass
+
     if industry is None:
         try:
             br = requests.get(f"https://m.stock.naver.com/api/stock/{code}/basic", headers=HEADERS, timeout=4)
