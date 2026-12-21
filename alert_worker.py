@@ -171,46 +171,131 @@ def update_rec_log_and_feedback(new_pick, market_blocked, kis_ctx=None):
 
     save_rec_log(records)
 
+    return _build_rec_scoreboard_text(records, today_iso), records
+
+
+def _build_rec_scoreboard_text(records, today_iso=None):
+    """3/3 메시지용: 순번별 추천주 표(매수·목표·손절·결과)와 소수 둘째 자리 누적 성공률."""
+    if not today_iso:
+        today_iso = now_kst().strftime("%Y-%m-%d")
+    total_n = len(records)
+    lines = [
+        f"<b>[스탁콤파스 3/3 · 추천주 누적 성적표] {today_iso[5:]}</b>",
+        "",
+    ]
+    if total_n == 0:
+        lines.append("• 아직 누적된 추천주 기록이 없습니다.")
+        return "\n".join(lines)
+
+    # 최근 15건까지 순번 유지하며 표시 (전체가 20건이면 6번~20번 표시)
+    show_start = max(0, total_n - 15)
+    for idx in range(show_start, total_n):
+        r = records[idx]
+        no = idx + 1
+        d_short = str(r.get("date") or "")[5:]
+        m_tag = "[매수]" if r.get("mode") == "buy" else "[관찰]"
+        st = r.get("status")
+        ret = float(r.get("last_ret_pct") or 0.0)
+        entry = int(round(float(r.get("entry_price") or 0)))
+        tgt = int(round(float(r.get("target") or 0)))
+        stp = int(round(float(r.get("stop") or 0)))
+
+        if st == "WIN":
+            st_txt = f"🎯수익 ({ret:+.1f}%)"
+        elif st == "LOSS":
+            reason = r.get("exit_reason") or "손절이탈"
+            st_txt = f"⛔{_esc(reason)} ({ret:+.1f}%)"
+        elif st == "EXPIRED":
+            st_txt = f"⏱만료 ({ret:+.1f}%)"
+        else:
+            st_txt = f"⏳진행중 ({ret:+.1f}%)"
+
+        lines.append(
+            f"<b>{no}.</b> {d_short} {m_tag} <b>{_esc(r.get('name', '-'))}</b> — {st_txt}\n"
+            f"   매수 {entry:,} | 목표 {tgt:,} | 손절 {stp:,}"
+        )
+
+    if show_start > 0:
+        lines.insert(2, f"<i>(이전 {show_start}건 생략 · 최근 15건 표시)</i>")
+
+    wins = sum(1 for r in records if r.get("status") == "WIN")
+    losses = sum(1 for r in records if r.get("status") == "LOSS")
+    opens = sum(1 for r in records if r.get("status") == "OPEN")
+    done = wins + losses
+
     buy_w = sum(1 for r in records if r.get("mode") == "buy" and r.get("status") == "WIN")
     buy_l = sum(1 for r in records if r.get("mode") == "buy" and r.get("status") == "LOSS")
     watch_w = sum(1 for r in records if r.get("mode") != "buy" and r.get("status") == "WIN")
     watch_l = sum(1 for r in records if r.get("mode") != "buy" and r.get("status") == "LOSS")
 
-    buy_txt = f"<b>{buy_w / (buy_w + buy_l) * 100:.0f}%</b> ({buy_w}승 {buy_l}패)" if (buy_w + buy_l) > 0 else "대기중"
-    watch_txt = f"<b>{watch_w / (watch_w + watch_l) * 100:.0f}%</b> ({watch_w}승 {watch_l}패)" if (watch_w + watch_l) > 0 else "집계중"
+    all_acc = f"<b>{wins / done * 100:.2f}%</b> ({wins}승 {losses}패)" if done > 0 else "집계 대기"
+    buy_acc = f"<b>{buy_w / (buy_w + buy_l) * 100:.2f}%</b> ({buy_w}승 {buy_l}패)" if (buy_w + buy_l) > 0 else "대기중"
+    watch_acc = f"<b>{watch_w / (watch_w + watch_l) * 100:.2f}%</b> ({watch_w}승 {watch_l}패)" if (watch_w + watch_l) > 0 else "집계중"
 
-    lines = [
-        "<b>📈 추천주 추적 &amp; 정확도</b>",
-        f"• 공식 매수추천: {buy_txt} | 관찰 참고: {watch_txt}",
-    ]
-
-    past = [r for r in records if r.get("date") != today_iso]
-    shown = 0
-    for r in reversed(past):
-        st = r.get("status")
-        ret = float(r.get("last_ret_pct") or 0.0)
-        d_short = str(r.get("date") or "")[5:]
-        m_tag = "[매수]" if r.get("mode") == "buy" else "[관찰]"
-        if st == "WIN":
-            lines.append(f"• 🎯 {m_tag} <b>{_esc(r['name'])}</b>({d_short}) 목표가 달성! ({ret:+.1f}%)")
-        elif st == "LOSS":
-            reason = r.get("exit_reason") or "손절 이탈"
-            lines.append(f"• ⛔ {m_tag} <b>{_esc(r['name'])}</b>({d_short}) {_esc(reason)} ({ret:+.1f}%)")
-        elif st == "OPEN":
-            entry = float(r.get("entry_price") or 0)
-            tgt = float(r.get("target") or 0)
-            cur = float(r.get("last_price") or entry)
-            rem = ((tgt / cur - 1) * 100) if (cur > 0 and tgt > 0) else 0.0
-            lines.append(f"• {m_tag} <b>{_esc(r['name'])}</b>({d_short}) 진행중 {ret:+.1f}% (목표까지 {rem:+.1f}%)")
-        else:
-            continue
-        shown += 1
-        if shown >= 3:
-            break
-
-    if shown == 0:
-        lines.append("• 오늘 추천주부터 자동 추적이 시작됩니다.")
+    lines.extend([
+        "",
+        f"📊 <b>누적 요약 (총 {total_n}개 종목)</b>",
+        f"• 전체 성공률: {all_acc} · 진행중 {opens}건",
+        f"• 공식 [매수]: {buy_acc} | [관찰]: {watch_acc}",
+    ])
     return "\n".join(lines)
+
+
+def render_accuracy_chart(records, out_path="/tmp/accuracy_chart.png"):
+    """누적 성공률(%) 변화 그래프 PNG 생성 (Linux 한글 깨짐 방지용 영문 라벨)."""
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError:
+        return None
+
+    settled = [r for r in (records or []) if r.get("status") in ("WIN", "LOSS")]
+    if not settled:
+        return None
+
+    xs, ys, colors = [], [], []
+    w_cnt = 0
+    for i, r in enumerate(settled, start=1):
+        is_win = r.get("status") == "WIN"
+        if is_win:
+            w_cnt += 1
+        xs.append(i)
+        ys.append(w_cnt / i * 100.0)
+        colors.append("#4ade80" if is_win else "#f87171")
+
+    fig, ax = plt.subplots(figsize=(7.6, 3.8), dpi=130)
+    fig.patch.set_facecolor("#0e1117")
+    ax.set_facecolor("#161b22")
+    ax.plot(xs, ys, color="#38bdf8", linewidth=2.0, zorder=2)
+    ax.scatter(xs, ys, c=colors, s=55, zorder=3, edgecolors="#0e1117", linewidth=0.8)
+    ax.axhline(50, color="#6b7280", linestyle="--", linewidth=0.9, alpha=0.8)
+
+    for x, y in zip(xs, ys):
+        ax.annotate(f"{y:.2f}%", (x, y), textcoords="offset points", xytext=(0, 8), ha="center", color="#e5e7eb", fontsize=7.5)
+
+    ax.set_ylim(-5, 112)
+    ax.set_xticks(xs)
+    ax.set_xticklabels([f"#{x}" for x in xs], color="#9ca3af", fontsize=8)
+    ax.tick_params(axis="y", colors="#9ca3af", labelsize=8)
+    ax.grid(color="#2a3140", linestyle="-", linewidth=0.5, alpha=0.6)
+    for sp in ("top", "right"):
+        ax.spines[sp].set_visible(False)
+    for sp in ("bottom", "left"):
+        ax.spines[sp].set_color("#374151")
+
+    final_rate = ys[-1]
+    opens = sum(1 for r in records if r.get("status") == "OPEN")
+    ax.set_title(
+        f"Cumulative Win Rate: {final_rate:.2f}%  (Win {w_cnt} / Loss {len(settled) - w_cnt} / Open {opens})",
+        color="#f3f4f6",
+        fontsize=10,
+        pad=10,
+    )
+    plt.tight_layout()
+    plt.savefig(out_path, facecolor=fig.get_facecolor())
+    plt.close(fig)
+    return out_path
 
 
 def now_kst():
@@ -1303,7 +1388,7 @@ def run_daily():
         ))
 
     msg1_lines = [
-        f"<b>[스탁콤파스 1/2 · 내 보유 {len(holdings)}종목] {now.strftime('%m-%d %H:%M')}</b>",
+        f"<b>[스탁콤파스 1/3 · 내 보유 {len(holdings)}종목] {now.strftime('%m-%d %H:%M')}</b>",
     ]
     if total_cost > 0:
         total_pnl = total_eval - total_cost
@@ -1327,7 +1412,7 @@ def run_daily():
     blocked = bool(us.get("block") or mnews.get("block") or k_val == 0)
 
     msg2_lines = [
-        f"<b>[스탁콤파스 2/2 · 시장 &amp; 오늘의 1등] {now.strftime('%m-%d %H:%M')}</b>",
+        f"<b>[스탁콤파스 2/3 · 시장 &amp; 오늘의 1등] {now.strftime('%m-%d %H:%M')}</b>",
         "",
         "<b>1. 오늘 시장 분위기</b>",
         f"• 미국 [{us_tag}]: {_esc(us.get('summary'))}",
@@ -1358,9 +1443,7 @@ def run_daily():
         if brief_txt:
             msg2_lines.extend(["", brief_txt])
 
-    rec_fb = update_rec_log_and_feedback(top_for_brief, blocked, kis_ctx)
-    if rec_fb:
-        msg2_lines.extend(["", rec_fb])
+    msg3_text, rec_records = update_rec_log_and_feedback(top_for_brief, blocked, kis_ctx)
 
     msg2_lines.append("")
     switch = build_switch_plan(holding_evals, ready_hits[0]) if (not blocked and ready_hits) else None
@@ -1391,6 +1474,20 @@ def run_daily():
                 f"빨간선: 손절가({int(round(top_for_chart['stop'])):,}원)"
             )
             send_telegram_photo(img_path, cap, parse_mode="HTML")
+
+    if msg3_text:
+        send_telegram(msg3_text, parse_mode="HTML")
+        acc_img = render_accuracy_chart(rec_records)
+        if acc_img:
+            wins_n = sum(1 for r in rec_records if r.get("status") == "WIN")
+            loss_n = sum(1 for r in rec_records if r.get("status") == "LOSS")
+            done_n = wins_n + loss_n
+            rate_str = f"{wins_n / done_n * 100:.2f}%" if done_n > 0 else "-"
+            send_telegram_photo(
+                acc_img,
+                f"📈 <b>누적 성공률 추이: {rate_str}</b> ({wins_n}승 {loss_n}패 · 초록=수익 / 빨강=손절)",
+                parse_mode="HTML",
+            )
 
 
 def run_intraday():
