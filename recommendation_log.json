@@ -5,18 +5,18 @@
     "name": "제일기획",
     "mode": "watch",
     "market_blocked": true,
-    "entry_price": 19270,
+    "entry_price": 19260,
     "pref_low": 19470,
     "stop": 18160,
     "target": 22090,
-    "vol_ratio": 0.82,
+    "vol_ratio": 0.83,
     "vol_surge": false,
     "near_high": false,
     "foreign_3d": false,
     "inst_3d": false,
-    "per": 11.07,
+    "per": 11.06,
     "status": "OPEN",
-    "last_price": 19270,
+    "last_price": 19260,
     "last_ret_pct": 0.0
   }
 ]
