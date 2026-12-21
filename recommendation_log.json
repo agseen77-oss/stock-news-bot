@@ -1,0 +1,22 @@
+[
+  {
+    "date": "2026-12-21",
+    "code": "030000",
+    "name": "제일기획",
+    "mode": "watch",
+    "market_blocked": true,
+    "entry_price": 19270,
+    "pref_low": 19470,
+    "stop": 18160,
+    "target": 22090,
+    "vol_ratio": 0.82,
+    "vol_surge": false,
+    "near_high": false,
+    "foreign_3d": false,
+    "inst_3d": false,
+    "per": 11.07,
+    "status": "OPEN",
+    "last_price": 19270,
+    "last_ret_pct": 0.0
+  }
+]
