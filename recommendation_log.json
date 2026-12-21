@@ -16,7 +16,27 @@
     "inst_3d": false,
     "per": 11.06,
     "status": "OPEN",
-    "last_price": 19260,
+    "last_price": 19090.0,
+    "last_ret_pct": -0.88
+  },
+  {
+    "date": "2026-12-21",
+    "code": "000240",
+    "name": "한국앤컴퍼니",
+    "mode": "watch",
+    "market_blocked": true,
+    "entry_price": 22650,
+    "pref_low": 22350,
+    "stop": 20450,
+    "target": 26150,
+    "vol_ratio": 0.78,
+    "vol_surge": false,
+    "near_high": false,
+    "foreign_3d": false,
+    "inst_3d": false,
+    "per": 6.88,
+    "status": "OPEN",
+    "last_price": 22650,
     "last_ret_pct": 0.0
   }
 ]
