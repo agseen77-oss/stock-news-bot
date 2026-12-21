@@ -101,19 +101,31 @@ def update_rec_log_and_feedback(new_pick, market_blocked, kis_ctx=None):
         cur_px = bars[-1]["close"]
         if after_bars:
             for b in after_bars:
-                if stop > 0 and b["low"] <= stop:
+                if stop > 0 and b["low"] <= stop * 0.97:
+                    exit_px = round(b["close"] if b["close"] <= stop * 0.97 else stop * 0.97)
                     rec["status"] = "LOSS"
+                    rec["exit_reason"] = "급락이탈(-3%)"
                     rec["exit_date"] = b["date"]
-                    rec["exit_price"] = stop
-                    rec["last_price"] = stop
-                    rec["last_ret_pct"] = round((stop / entry - 1) * 100, 2)
+                    rec["exit_price"] = exit_px
+                    rec["last_price"] = exit_px
+                    rec["last_ret_pct"] = round((exit_px / entry - 1) * 100, 2)
                     break
                 if target > 0 and b["high"] >= target:
                     rec["status"] = "WIN"
+                    rec["exit_reason"] = "목표달성"
                     rec["exit_date"] = b["date"]
                     rec["exit_price"] = target
                     rec["last_price"] = target
                     rec["last_ret_pct"] = round((target / entry - 1) * 100, 2)
+                    break
+                if stop > 0 and b["close"] <= stop:
+                    exit_px = b["close"]
+                    rec["status"] = "LOSS"
+                    rec["exit_reason"] = "종가이탈"
+                    rec["exit_date"] = b["date"]
+                    rec["exit_price"] = exit_px
+                    rec["last_price"] = exit_px
+                    rec["last_ret_pct"] = round((exit_px / entry - 1) * 100, 2)
                     break
             if rec["status"] == "OPEN":
                 rec["last_price"] = cur_px
@@ -182,7 +194,8 @@ def update_rec_log_and_feedback(new_pick, market_blocked, kis_ctx=None):
         if st == "WIN":
             lines.append(f"• 🎯 {m_tag} <b>{_esc(r['name'])}</b>({d_short}) 목표가 달성! ({ret:+.1f}%)")
         elif st == "LOSS":
-            lines.append(f"• ⛔ {m_tag} <b>{_esc(r['name'])}</b>({d_short}) 손절가 이탈 ({ret:+.1f}%)")
+            reason = r.get("exit_reason") or "손절 이탈"
+            lines.append(f"• ⛔ {m_tag} <b>{_esc(r['name'])}</b>({d_short}) {_esc(reason)} ({ret:+.1f}%)")
         elif st == "OPEN":
             entry = float(r.get("entry_price") or 0)
             tgt = float(r.get("target") or 0)
