@@ -508,7 +508,7 @@ def _trim_company_summary(raw_sum):
 def fetch_company_brief(code):
     """네이버 금융 PC/모바일 API에서 업종·기업개요·증권사 목표주가를 조회."""
     code = str(code).zfill(6)
-    industry, summary, consensus_target = None, None, None
+    industry, summary, consensus_target, dividend_yield = None, None, None, None
     try:
         r = requests.get(f"https://finance.naver.com/item/main.naver?code={code}", headers=HEADERS, timeout=6)
         if r.status_code == 200:
@@ -532,10 +532,16 @@ def fetch_company_brief(code):
                 tv = _to_num(tgt_m.group(1))
                 if tv and tv > 0:
                     consensus_target = tv
+
+            dvr_m = re.search(r'id="_dvr"[^>]*>([^<]+)<', text)
+            if dvr_m:
+                dv = _to_num(dvr_m.group(1))
+                if dv is not None and 0 < dv < 30:
+                    dividend_yield = dv
     except Exception:
         pass
 
-    if summary is None or industry is None or consensus_target is None:
+    if summary is None or industry is None or consensus_target is None or dividend_yield is None:
         try:
             mr = requests.get(f"https://m.stock.naver.com/api/stock/{code}/integration", headers=HEADERS, timeout=5)
             if mr.status_code == 200:
@@ -555,6 +561,15 @@ def fetch_company_brief(code):
                     ind_v = js.get("industryName") or ((js.get("industryCompareInfo") or [{}])[0].get("industryName") if isinstance(js.get("industryCompareInfo"), list) and js.get("industryCompareInfo") else None)
                     if ind_v:
                         industry = str(ind_v).strip()
+                if dividend_yield is None:
+                    for info in (js.get("totalInfos") or []):
+                        k_code = str(info.get("code") or "").upper()
+                        k_name = str(info.get("key") or "")
+                        if k_code in ("DIV", "DIVIDENDYIELD", "DIVIDENDYIELDRATIO") or "배당수익률" in k_name:
+                            dv = _to_num(info.get("value"))
+                            if dv is not None and 0 < dv < 30:
+                                dividend_yield = dv
+                                break
         except Exception:
             pass
 
@@ -591,7 +606,7 @@ def fetch_company_brief(code):
         except Exception:
             pass
 
-    return {"industry": industry, "summary": summary, "consensus_target": consensus_target}
+    return {"industry": industry, "summary": summary, "consensus_target": consensus_target, "dividend_yield": dividend_yield}
 
 
 def _build_stock_briefing(cand, brief):
@@ -639,11 +654,21 @@ def _build_stock_briefing(cand, brief):
     t2r = cand.get("target2r") or 0
     upside_2r = ((t2r / px - 1) * 100) if (px > 0 and t2r > 0) else 0
     outlook_txt = f"단기 매매 목표 {int(round(t2r)):,}원({upside_2r:+.1f}%)"
+    fib = cand.get("fib_1618") or 0
+    if fib and px > 0 and fib > max(px, t2r):
+        up_f = (fib / px - 1) * 100
+        outlook_txt += f" / 2차(피보나치 1.618) {int(round(fib)):,}원({up_f:+.1f}%)"
     ct = (brief or {}).get("consensus_target")
     if ct and px > 0 and ct > px:
         up_c = (ct / px - 1) * 100
-        outlook_txt += f" / 증권가 평균 목표 {int(round(ct)):,}원({up_c:+.1f}%)"
+        outlook_txt += f" / 증권가 평균 {int(round(ct)):,}원({up_c:+.1f}%)"
     parts.append(f"• <b>전망·기대치</b>: {outlook_txt}")
+    dy = (brief or {}).get("dividend_yield")
+    if dy is not None and dy >= 1.0:
+        if dy >= 4.0:
+            parts.append(f"• <b>배당 정보</b>: 💰고배당 연 <b>{dy:.2f}%</b> (하방 방어 유리)")
+        else:
+            parts.append(f"• <b>배당 정보</b>: 연 <b>{dy:.2f}%</b>")
     return "\n".join(parts)
 
 
@@ -1095,11 +1120,13 @@ def scan_breakout_candidates(kis_ctx=None, max_loss=MAX_LOSS_PER_TRADE):
             + (6 if near_high else 0)
             + (8 if (confirmed and cur <= chase_cap) else 0)
         )
+        fib_1618 = b_low + (peak - a_low) * 1.618 if peak > a_low else 0.0
         chart_passed.append({
             "c": c,
             "bars": bars,
             "cur": cur,
             "b_low": b_low,
+            "fib_1618": fib_1618,
             "confirm_line": confirm_line,
             "preferred_cap": preferred_cap,
             "risk": risk,
@@ -1153,6 +1180,7 @@ def scan_breakout_candidates(kis_ctx=None, max_loss=MAX_LOSS_PER_TRADE):
             "vol_ratio": item.get("vol_ratio", 0.0),
             "vol_surge": item.get("vol_surge", False),
             "near_high": item.get("near_high", False),
+            "fib_1618": item.get("fib_1618", 0.0),
         }
         watch_hits.append(rec)
         if item["ready"]:
