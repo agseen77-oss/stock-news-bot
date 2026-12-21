@@ -16,8 +16,8 @@
     "inst_3d": false,
     "per": 11.06,
     "status": "OPEN",
-    "last_price": 19090.0,
-    "last_ret_pct": -0.88
+    "last_price": 19190.0,
+    "last_ret_pct": -0.36
   },
   {
     "date": "2026-12-21",
@@ -36,7 +36,27 @@
     "inst_3d": false,
     "per": 6.88,
     "status": "OPEN",
-    "last_price": 22650,
+    "last_price": 22500.0,
+    "last_ret_pct": -0.66
+  },
+  {
+    "date": "2026-12-21",
+    "code": "004990",
+    "name": "롯데지주",
+    "mode": "watch",
+    "market_blocked": true,
+    "entry_price": 25250,
+    "pref_low": 25250,
+    "stop": 24450,
+    "target": 26850,
+    "vol_ratio": 0.89,
+    "vol_surge": false,
+    "near_high": false,
+    "foreign_3d": false,
+    "inst_3d": false,
+    "per": null,
+    "status": "OPEN",
+    "last_price": 25250,
     "last_ret_pct": 0.0
   }
 ]
