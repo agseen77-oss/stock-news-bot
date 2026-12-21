@@ -12,6 +12,9 @@ on:
           - daily
           - intraday
 
+permissions:
+  contents: write
+
 jobs:
   alert:
     runs-on: ubuntu-latest
@@ -41,3 +44,14 @@ jobs:
             MODE="daily"
           fi
           python alert_worker.py --mode "$MODE"
+
+      - name: Save recommendation log
+        run: |
+          if [ -n "$(git status --porcelain recommendation_log.json)" ]; then
+            git config user.name "stock-compass-bot"
+            git config user.email "actions@users.noreply.github.com"
+            git add recommendation_log.json
+            git commit -m "Update recommendation_log.json"
+            git pull --rebase || true
+            git push
+          fi
