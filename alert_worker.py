@@ -80,6 +80,69 @@ def save_rec_log(records):
         print(f"[rec_log save err] {type(e).__name__}")
 
 
+HOLDING_STATS_MIN_RECORDS = 20
+HOLDING_CHECK_DAYS = (1, 3, 5, 10, 15, 20)
+
+
+def _update_daily_ret_map(rec, after_bars, entry):
+    """추천일 이후 거래일별 종가 수익률(D+1 ~ D+20)을 daily_ret에 누적 저장."""
+    if not after_bars or entry <= 0:
+        return
+    dmap = rec.get("daily_ret")
+    if not isinstance(dmap, dict):
+        dmap = {}
+    for idx, b in enumerate(after_bars[:20], start=1):
+        k = str(idx)
+        close_px = float(b.get("close") or 0)
+        if close_px > 0 and k not in dmap:
+            dmap[k] = round((close_px / entry - 1) * 100, 2)
+    rec["daily_ret"] = dmap
+
+
+def _build_holding_period_stats(records):
+    """추천 누적 20건 이상일 때 D+1/3/5/10/15/20 종가 기준 승률·평균수익 자동 표시."""
+    total_n = len(records)
+    if total_n < HOLDING_STATS_MIN_RECORDS:
+        return [f"• 보유기간 분석: 자동 대기중 ({total_n}/{HOLDING_STATS_MIN_RECORDS}건 쌓이면 자동 활성)"]
+
+    stats = []
+    for d in HOLDING_CHECK_DAYS:
+        k = str(d)
+        vals = [
+            float(r["daily_ret"][k])
+            for r in records
+            if isinstance(r.get("daily_ret"), dict) and k in r["daily_ret"]
+        ]
+        if len(vals) >= 3:
+            win_pct = sum(1 for v in vals if v > 0) / len(vals) * 100.0
+            avg_ret = sum(vals) / len(vals)
+            stats.append((d, len(vals), win_pct, avg_ret))
+
+    if not stats:
+        return [f"• 보유기간 분석: 데이터 보정중 (누적 {total_n}건)"]
+
+    out = ["", f"📈 <b>보유기간별 종가 승률 (자동 활성 · {total_n}건 기준)</b>"]
+    row_items = [f"D+{d} {wp:.0f}%({ar:+.1f}%)" for d, _n, wp, ar in stats]
+    for i in range(0, len(row_items), 3):
+        out.append("• " + " | ".join(row_items[i : i + 3]))
+
+    enough = [s for s in stats if s[1] >= 5]
+    if enough:
+        best_d, _bn, best_wp, best_ar = max(enough, key=lambda x: (x[2], x[3]))
+        drop = next(
+            (s for s in enough if s[0] > best_d and (s[2] < 50.0 or s[3] < 0)),
+            None,
+        )
+        if drop:
+            out.append(
+                f"• 힌트: 평균 <b>D+{best_d}</b> 전후가 가장 강하고({best_wp:.0f}%), "
+                f"<b>D+{drop[0]}</b>부터 탄력 약화({drop[2]:.0f}%)"
+            )
+        else:
+            out.append(f"• 힌트: 현재 <b>D+{best_d}</b> 종가 승률이 가장 높음({best_wp:.0f}%)")
+    return out
+
+
 def update_rec_log_and_feedback(new_pick, market_blocked, kis_ctx=None):
     """이전 추천주들의 목표가/손절가 도달 여부를 추적하고 오늘의 1등 종목을 기록."""
     today_iso = now_kst().strftime("%Y-%m-%d")
@@ -98,6 +161,7 @@ def update_rec_log_and_feedback(new_pick, market_blocked, kis_ctx=None):
         if not bars:
             continue
         after_bars = [b for b in bars if b["date"] > rec.get("date", "")]
+        _update_daily_ret_map(rec, after_bars, entry)
         cur_px = bars[-1]["close"]
         if after_bars:
             for b in after_bars:
@@ -170,6 +234,21 @@ def update_rec_log_and_feedback(new_pick, market_blocked, kis_ctx=None):
                 existing.update(payload)
         else:
             records.append(payload)
+
+    # 20건 이상 누적 시, 과거 종료 종목 중 D+20 일별 종가가 덜 채워진 기록을 자동 보정
+    if len(records) >= HOLDING_STATS_MIN_RECORDS:
+        for rec in records:
+            dmap = rec.get("daily_ret") if isinstance(rec.get("daily_ret"), dict) else {}
+            if rec.get("status") == "OPEN" or len(dmap) >= 20:
+                continue
+            code = str(rec.get("code") or "").zfill(6)
+            entry = float(rec.get("entry_price") or 0)
+            if not code or entry <= 0:
+                continue
+            bars = fetch_daily_bars(code, count=60)
+            if bars:
+                after_bars = [b for b in bars if b["date"] > rec.get("date", "")]
+                _update_daily_ret_map(rec, after_bars, entry)
 
     save_rec_log(records)
 
@@ -261,6 +340,7 @@ def _build_rec_scoreboard_text(records, today_iso=None):
         f"• 누적 가상손익: <b>{total_pnl_krw:+,}원</b> (종목당 손실 5만 기준)",
         f"• 공식 [매수]: {buy_acc} | [관찰]: {watch_acc}",
     ])
+    lines.extend(_build_holding_period_stats(records))
     return "\n".join(lines)
 
 
