@@ -16,8 +16,11 @@
     "inst_3d": false,
     "per": 11.06,
     "status": "OPEN",
-    "last_price": 19190.0,
-    "last_ret_pct": -0.36
+    "last_price": 19120.0,
+    "last_ret_pct": -0.73,
+    "daily_ret": {
+      "1": -0.73
+    }
   },
   {
     "date": "2026-12-21",
@@ -36,8 +39,11 @@
     "inst_3d": false,
     "per": 6.88,
     "status": "OPEN",
-    "last_price": 22500.0,
-    "last_ret_pct": -0.66
+    "last_price": 23200.0,
+    "last_ret_pct": 2.43,
+    "daily_ret": {
+      "1": 2.43
+    }
   },
   {
     "date": "2026-12-21",
@@ -55,9 +61,15 @@
     "foreign_3d": false,
     "inst_3d": false,
     "per": null,
-    "status": "OPEN",
-    "last_price": 25250.0,
-    "last_ret_pct": 0.0
+    "status": "WIN",
+    "last_price": 26850.0,
+    "last_ret_pct": 6.34,
+    "daily_ret": {
+      "1": 6.53
+    },
+    "exit_reason": "목표달성",
+    "exit_date": "2026-12-22",
+    "exit_price": 26850.0
   },
   {
     "date": "2026-12-22",
@@ -65,18 +77,20 @@
     "name": "롯데지주",
     "mode": "watch",
     "market_blocked": true,
-    "entry_price": 25250,
+    "entry_price": 26900,
     "pref_low": 25250,
     "stop": 24450,
     "target": 26850,
-    "vol_ratio": 0.89,
-    "vol_surge": false,
+    "vol_ratio": 2.0,
+    "vol_surge": true,
     "near_high": false,
     "foreign_3d": false,
     "inst_3d": false,
     "per": null,
     "status": "OPEN",
-    "last_price": 25250,
-    "last_ret_pct": 0.0
+    "last_price": 26900,
+    "last_ret_pct": 0.0,
+    "qty": 62,
+    "est_amt": 1565500
   }
 ]
