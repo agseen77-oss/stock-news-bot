@@ -415,9 +415,9 @@ def fetch_market_news_risk():
                 warn_hits.append({"title": t, "keywords": wk})
         block = len(high_hits) >= 1
         level = "보류" if block else ("주의" if len(warn_hits) >= 3 else "정상")
-        return {"ok": True, "level": level, "high_hits": high_hits[:3], "warn_hits": warn_hits[:3], "block": block}
+        return {"ok": True, "level": level, "high_hits": high_hits[:3], "warn_hits": warn_hits[:3], "titles": titles[:3], "block": block}
     except Exception:
-        return {"ok": False, "level": "확인불가", "high_hits": [], "warn_hits": [], "block": False}
+        return {"ok": False, "level": "확인불가", "high_hits": [], "warn_hits": [], "titles": [], "block": False}
 
 
 def fetch_stock_news_risk(code):
@@ -1317,6 +1317,119 @@ def _format_candidate_block(x, prefix="•"):
     )
 
 
+def fetch_kr_index_quote(sym="^KS11"):
+    """Yahoo Finance에서 코스피/코스닥 현재 지수 및 전일 대비 등락률 반환."""
+    try:
+        r = requests.get(
+            f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}?range=5d&interval=1d",
+            headers=HEADERS,
+            timeout=6,
+        )
+        res = (r.json().get("chart", {}).get("result") or [{}])[0]
+        cl = ((res.get("indicators") or {}).get("quote") or [{}])[0].get("close") or []
+        vals = [float(c) for c in cl if c is not None]
+        if len(vals) >= 2 and vals[-2] > 0:
+            return vals[-1], (vals[-1] / vals[-2] - 1) * 100
+        if vals:
+            return vals[-1], None
+    except Exception:
+        pass
+    return None, None
+
+
+def _fetch_naver_movers(direction="up", market="KOSPI", limit=10):
+    """네이버 모바일 API에서 당일 상승(up)/하락(down) 상위 보통주 수집."""
+    out = []
+    seen = set()
+    try:
+        r = requests.get(
+            f"https://m.stock.naver.com/api/stocks/{direction}/{market}?page=1&pageSize=30",
+            headers=HEADERS,
+            timeout=6,
+        )
+        if r.status_code != 200:
+            return []
+        for s in (r.json().get("stocks") or []):
+            code = str(s.get("itemCode") or "").zfill(6)
+            name = str(s.get("stockName") or "").strip()
+            if not code or not name or code in seen:
+                continue
+            if any(x in name for x in ("스팩", "ETN", "ETF", "KODEX", "TIGER", "ACE", "SOL", "KBSTAR", "ARIRANG", "RISE", "PLUS")):
+                continue
+            if name.endswith(("우", "우B", "우C", "1우", "2우B", "3우B")):
+                continue
+            px = _to_num(s.get("closePrice"))
+            pct = _to_num(s.get("fluctuationsRatio"))
+            if px is None or pct is None or px < 1000:
+                continue
+            seen.add(code)
+            out.append({"code": code, "name": name, "price": px, "pct": pct})
+            if len(out) >= limit:
+                break
+    except Exception:
+        pass
+    return out
+
+
+def build_close_sector_report(now_dt=None):
+    """15:15 장 마감용: 당일 강세(매수상위)·약세(매도상위) 종목, 원인 뉴스, 연관 섹터 요약."""
+    now_dt = now_dt or now_kst()
+    ups = _fetch_naver_movers("up", "KOSPI", limit=10)
+    downs = _fetch_naver_movers("down", "KOSPI", limit=10)
+    if not ups and not downs:
+        return None
+
+    up_sectors, down_sectors = {}, {}
+    up_lines, down_lines = [], []
+
+    for idx, item in enumerate(ups[:10]):
+        brief = fetch_company_brief(item["code"]) if idx < 6 else {}
+        ind = (brief or {}).get("industry")
+        if ind:
+            up_sectors[ind] = up_sectors.get(ind, 0) + 1
+        reason = ""
+        if idx < 5:
+            sn = fetch_stock_news_risk(item["code"])
+            titles = sn.get("titles") or []
+            if titles:
+                reason = f" — {_esc(titles[0][:28])}"
+        up_lines.append(f"• {idx+1}. <b>{_esc(item['name'])}</b> ({item['pct']:+.1f}%){reason}")
+
+    for idx, item in enumerate(downs[:10]):
+        brief = fetch_company_brief(item["code"]) if idx < 6 else {}
+        ind = (brief or {}).get("industry")
+        if ind:
+            down_sectors[ind] = down_sectors.get(ind, 0) + 1
+        reason = ""
+        if idx < 5:
+            sn = fetch_stock_news_risk(item["code"])
+            titles = sn.get("titles") or []
+            if titles:
+                reason = f" — {_esc(titles[0][:28])}"
+        down_lines.append(f"• {idx+1}. <b>{_esc(item['name'])}</b> ({item['pct']:+.1f}%){reason}")
+
+    top_up_sec = sorted(up_sectors.items(), key=lambda x: x[1], reverse=True)[:3]
+    top_dn_sec = sorted(down_sectors.items(), key=lambda x: x[1], reverse=True)[:3]
+    up_sec_txt = ", ".join(f"{_esc(k)}({v})" for k, v in top_up_sec) if top_up_sec else "분산(특정 쏠림 없음)"
+    dn_sec_txt = ", ".join(f"{_esc(k)}({v})" for k, v in top_dn_sec) if top_dn_sec else "분산(특정 쏠림 없음)"
+
+    lines = [
+        f"<b>[스탁콤파스 마감 · 강세/약세 &amp; 섹터] {now_dt.strftime('%m-%d %H:%M')}</b>",
+        "",
+        f"🟢 <b>돈 몰린 섹터</b>: {up_sec_txt}",
+        f"🔴 <b>돈 빠진 섹터</b>: {dn_sec_txt}",
+        "",
+        "<b>▲ 강세(매수세 유입) 상위 10</b>",
+        *up_lines,
+        "",
+        "<b>▼ 약세(매도세 유입) 상위 10</b>",
+        *down_lines,
+        "",
+        "💡 <b>체크 포인트</b>: 강세 섹터 상위 종목들의 거래량이 내일도 이어지는지, 같은 섹터 내 아직 덜 오른 종목(순환매)을 함께 살펴보세요.",
+    ]
+    return "\n".join(lines)
+
+
 def run_daily():
     now = now_kst()
     holdings = load_holdings()
@@ -1517,29 +1630,50 @@ def run_daily():
                 parse_mode="HTML",
             )
 
+    if now.hour >= 14:
+        sec_report = build_close_sector_report(now)
+        if sec_report:
+            send_telegram(sec_report, parse_mode="HTML")
+
 
 def run_intraday():
-    """장중 감시: 보유주 큰 악재·목표가/손절가 도달 + 상승장일 때 매수 초입(추천 매수가 이내) 1등 종목 포착."""
+    """시간대별 장중 간단 브리핑(지수·계좌·보유변동·주요뉴스) + 악재·목표가·상승장 매수 초입 알림."""
     now = now_kst()
     holdings = load_holdings()
     kis_ctx = get_kis_token()
     mnews = fetch_market_news_risk()
     k_val, _ = fetch_kr_index_60ma("^KS11")
+    kp_px, kp_pct = fetch_kr_index_quote("^KS11")
+    kq_px, kq_pct = fetch_kr_index_quote("^KQ11")
+
     hits = []
     if mnews.get("block"):
         hits.append(f"🚨 시황 충격 뉴스: {_esc(mnews['high_hits'][0]['title'][:45])}")
+
+    total_eval = 0
+    total_day_pnl = 0
+    movers = []
     for h in holdings:
         sn = fetch_stock_news_risk(h["code"])
         if sn.get("block"):
             hits.append(f"⛔ <b>{_esc(h['name'])}</b> 큰 악재({_esc(sn['critical_hits'][0]['keywords'][0])}): {_esc(sn['critical_hits'][0]['title'][:40])}")
-        if h.get("stop") or h.get("target"):
-            snap = fetch_stock_snapshot(h["code"], kis_ctx, buy_date=h.get("buy_date"))
-            px = snap.get("price")
-            if px:
-                if h.get("target") and px >= h["target"]:
-                    hits.append(f"🎯 <b>{_esc(h['name'])}</b> 목표가({int(round(h['target'])):,}원) 도달! 현재 {int(round(px)):,}원 — 절반익절·매도검토")
-                elif h.get("stop") and px <= h["stop"]:
-                    hits.append(f"⛔ <b>{_esc(h['name'])}</b> 손절가({int(round(h['stop'])):,}원) 이탈! 현재 {int(round(px)):,}원 — 매도 검토")
+        snap = fetch_stock_snapshot(h["code"], kis_ctx, buy_date=h.get("buy_date"))
+        px = snap.get("price")
+        dp = snap.get("day_pct")
+        qty = int(h.get("qty") or 0)
+        if px and qty > 0:
+            eval_amt = int(round(px * qty))
+            total_eval += eval_amt
+            if dp is not None and (1 + dp / 100) > 0:
+                prev_eval = eval_amt / (1 + dp / 100)
+                total_day_pnl += int(round(eval_amt - prev_eval))
+        if dp is not None:
+            movers.append((dp, h["name"]))
+        if px and (h.get("stop") or h.get("target")):
+            if h.get("target") and px >= h["target"]:
+                hits.append(f"🎯 <b>{_esc(h['name'])}</b> 목표가({int(round(h['target'])):,}원) 도달! 현재 {int(round(px)):,}원 — 절반익절·매도검토")
+            elif h.get("stop") and px <= h["stop"]:
+                hits.append(f"⛔ <b>{_esc(h['name'])}</b> 손절가({int(round(h['stop'])):,}원) 이탈! 현재 {int(round(px)):,}원 — 매도 검토")
 
     intra_pick = None
     if k_val == 1 and not mnews.get("block"):
@@ -1553,20 +1687,42 @@ def run_intraday():
             if brief_txt:
                 hits.extend(["", brief_txt])
 
+    kp_txt = f"{kp_px:,.0f}({kp_pct:+.1f}%)" if (kp_px and kp_pct is not None) else "-"
+    kq_txt = f"{kq_px:,.0f}({kq_pct:+.1f}%)" if (kq_px and kq_pct is not None) else "-"
+    mover_txt = "-"
+    if movers:
+        movers.sort(key=lambda x: x[0], reverse=True)
+        best_dp, best_nm = movers[0]
+        worst_dp, worst_nm = movers[-1]
+        if best_nm != worst_nm:
+            mover_txt = f"{_esc(best_nm)} {best_dp:+.1f}% / {_esc(worst_nm)} {worst_dp:+.1f}%"
+        else:
+            mover_txt = f"{_esc(best_nm)} {best_dp:+.1f}%"
+
+    news_line = _esc(mnews["titles"][0][:38]) if mnews.get("titles") else "특이사항 없음"
+    brief_lines = [
+        f"<b>[스탁콤파스 {now.strftime('%H:%M')} 장중 브리핑]</b>",
+        f"• 지수: 코스피 {kp_txt} / 코스닥 {kq_txt}",
+        f"• 계좌: {total_eval:,}원 (오늘 {total_day_pnl:+,}원)",
+        f"• 보유 변동: {mover_txt}",
+        f"• 주요 뉴스: {news_line}",
+    ]
     if hits:
-        send_telegram(f"<b>[스탁콤파스 장중 알림] {now.strftime('%H:%M')}</b>\n\n" + "\n".join(hits), parse_mode="HTML")
-        if intra_pick:
-            img_path = render_candidate_chart(intra_pick)
-            if img_path:
-                cap = (
-                    f"📸 <b>{_esc(intra_pick['name'])}({intra_pick['code']}) 장중 포착 80일 차트</b>\n"
-                    f"초록선: 목표가({int(round(intra_pick['target2r'])):,}원) / "
-                    f"노란선: 매수선({int(round(intra_pick['pref_low'])):,}원) / "
-                    f"빨간선: 손절가({int(round(intra_pick['stop'])):,}원)"
-                )
-                send_telegram_photo(img_path, cap, parse_mode="HTML")
+        brief_lines.extend(["", *hits])
     else:
-        print(f"[{now.strftime('%H:%M')}] 특이사항 없음 (잔파도 무음)")
+        brief_lines.append("• 상태: 특이사항 없음")
+
+    send_telegram("\n".join(brief_lines), parse_mode="HTML")
+    if intra_pick:
+        img_path = render_candidate_chart(intra_pick)
+        if img_path:
+            cap = (
+                f"📸 <b>{_esc(intra_pick['name'])}({intra_pick['code']}) 장중 포착 80일 차트</b>\n"
+                f"초록선: 목표가({int(round(intra_pick['target2r'])):,}원) / "
+                f"노란선: 매수선({int(round(intra_pick['pref_low'])):,}원) / "
+                f"빨간선: 손절가({int(round(intra_pick['stop'])):,}원)"
+            )
+            send_telegram_photo(img_path, cap, parse_mode="HTML")
 
 
 if __name__ == "__main__":
