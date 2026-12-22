@@ -1474,13 +1474,49 @@ def fetch_kr_index_quote(sym="^KS11"):
     return None, None
 
 
+_ETF_EXCLUDE_KW = (
+    "스팩", "ETN", "ETF", "KODEX", "TIGER", "ACE", "SOL", "KBSTAR",
+    "ARIRANG", "RISE", "PLUS", "KIWOOM", "1Q ", "HANARO", "KOSEF",
+    "TIMEFOLIO", "WON ", "KoAct", "레버리지", "인버스", "선물", "단일종목",
+    "액티브", "채권", "국고채", "머니마켓", "리츠",
+)
+
+_THEME_RULES = [
+    ("희토류·소재", ("희토류", "페라이트", "마그네트", "자석", "유니온머티리얼", "유니온")),
+    ("지주사", ("홀딩스", "지주", "BGF", "GS", "CJ", "SK", "LG")),
+    ("반도체·장비", ("반도체", "PCB", "기판", "웨이퍼", "HBM", "디아이", "대덕전자", "코리아써키트")),
+    ("철강", ("철강", "제강", "강관", "강선", "영흥", "세아제강")),
+    ("전력·인프라", ("전선", "변압기", "전기장비", "전력", "송전", "배전")),
+    ("제약·바이오", ("제약", "바이오", "신약", "의약", "약품", "에피스")),
+    ("화학·소재", ("화학", "케미칼", "석유화학", "머트리얼", "소재")),
+    ("자동차·부품", ("자동차", "부품", "공조", "모빌리티", "타이어")),
+    ("조선·방산", ("조선", "방산", "항공", "해양", "엔진")),
+    ("금융·보험", ("카드", "증권", "은행", "금융", "보험", "화재", "생명")),
+]
+
+
+def _classify_stock_theme(name, industry="", summary=""):
+    """종목명·업종·기업개요를 조합해 사람이 읽기 쉬운 테마/섹터 라벨로 분류."""
+    name_s = str(name or "")
+    ind_s = str(industry or "")
+    blob = f"{name_s} {ind_s} {str(summary or '')[:160]}"
+    if any(k in blob for k in ("희토류", "페라이트", "유니온머티리얼", "유니온")):
+        return "희토류·소재"
+    if any(k in name_s for k in ("홀딩스", "지주")) or name_s in ("BGF", "GS", "LS", "CJ", "두산"):
+        return "지주사"
+    for label, kws in _THEME_RULES:
+        if any(k in blob for k in kws):
+            return label
+    return ind_s or "기타"
+
+
 def _fetch_naver_movers(direction="up", market="KOSPI", limit=10):
-    """네이버 모바일 API에서 당일 상승(up)/하락(down) 상위 보통주 수집."""
+    """네이버 모바일 API에서 당일 상승(up)/하락(down) 상위 순수 보통주 수집 (ETF·레버리지 제외)."""
     out = []
     seen = set()
     try:
         r = requests.get(
-            f"https://m.stock.naver.com/api/stocks/{direction}/{market}?page=1&pageSize=30",
+            f"https://m.stock.naver.com/api/stocks/{direction}/{market}?page=1&pageSize=50",
             headers=HEADERS,
             timeout=6,
         )
@@ -1491,7 +1527,7 @@ def _fetch_naver_movers(direction="up", market="KOSPI", limit=10):
             name = str(s.get("stockName") or "").strip()
             if not code or not name or code in seen:
                 continue
-            if any(x in name for x in ("스팩", "ETN", "ETF", "KODEX", "TIGER", "ACE", "SOL", "KBSTAR", "ARIRANG", "RISE", "PLUS")):
+            if any(x in name for x in _ETF_EXCLUDE_KW):
                 continue
             if name.endswith(("우", "우B", "우C", "1우", "2우B", "3우B")):
                 continue
@@ -1508,53 +1544,71 @@ def _fetch_naver_movers(direction="up", market="KOSPI", limit=10):
     return out
 
 
+def _group_theme_lines(items):
+    """종목 리스트를 테마별로 묶어 가독성 높은 요약 줄 리스트 반환."""
+    buckets = {}
+    for it in items:
+        th = it.get("theme") or "기타"
+        buckets.setdefault(th, []).append(it)
+    ordered = sorted(buckets.items(), key=lambda kv: (-len(kv[1]), -abs(kv[1][0]["pct"])))
+    lines = []
+    for th, grp in ordered:
+        if th == "기타" and len(grp) == 1 and len(ordered) > 3:
+            continue
+        names_txt = ", ".join(f"{_esc(x['name'])}({x['pct']:+.1f}%)" for x in grp[:4])
+        if len(grp) > 4:
+            names_txt += f" 외 {len(grp)-4}"
+        lines.append(f"• <b>{_esc(th)}</b>: {names_txt}")
+    return lines or ["• 분산(특정 테마 쏠림 없음)"]
+
+
 def build_close_sector_report(now_dt=None):
-    """15:15 장 마감용: 당일 강세(매수상위)·약세(매도상위) 종목, 원인 뉴스, 연관 섹터 요약."""
+    """15:15 장 마감용: ETF·레버리지 제외 순수 개별주 강세/약세 10 + 테마별 묶음 요약 + 원인 뉴스."""
     now_dt = now_dt or now_kst()
     ups = _fetch_naver_movers("up", "KOSPI", limit=10)
     downs = _fetch_naver_movers("down", "KOSPI", limit=10)
     if not ups and not downs:
         return None
 
-    up_sectors, down_sectors = {}, {}
-    up_lines, down_lines = [], []
+    def _enrich(items):
+        for idx, item in enumerate(items[:10]):
+            brief = fetch_company_brief(item["code"]) or {}
+            item["theme"] = _classify_stock_theme(
+                item["name"], brief.get("industry", ""), brief.get("summary", "")
+            )
+            reason = ""
+            if idx < 4:
+                sn = fetch_stock_news_risk(item["code"])
+                titles = sn.get("titles") or []
+                if titles:
+                    reason = titles[0][:30]
+            item["reason"] = reason
 
-    for idx, item in enumerate(ups[:10]):
-        brief = fetch_company_brief(item["code"]) if idx < 6 else {}
-        ind = (brief or {}).get("industry")
-        if ind:
-            up_sectors[ind] = up_sectors.get(ind, 0) + 1
-        reason = ""
-        if idx < 5:
-            sn = fetch_stock_news_risk(item["code"])
-            titles = sn.get("titles") or []
-            if titles:
-                reason = f" — {_esc(titles[0][:28])}"
-        up_lines.append(f"• {idx+1}. <b>{_esc(item['name'])}</b> ({item['pct']:+.1f}%){reason}")
+    _enrich(ups)
+    _enrich(downs)
 
-    for idx, item in enumerate(downs[:10]):
-        brief = fetch_company_brief(item["code"]) if idx < 6 else {}
-        ind = (brief or {}).get("industry")
-        if ind:
-            down_sectors[ind] = down_sectors.get(ind, 0) + 1
-        reason = ""
-        if idx < 5:
-            sn = fetch_stock_news_risk(item["code"])
-            titles = sn.get("titles") or []
-            if titles:
-                reason = f" — {_esc(titles[0][:28])}"
-        down_lines.append(f"• {idx+1}. <b>{_esc(item['name'])}</b> ({item['pct']:+.1f}%){reason}")
+    up_theme_lines = _group_theme_lines(ups[:10])
+    dn_theme_lines = _group_theme_lines(downs[:10])
 
-    top_up_sec = sorted(up_sectors.items(), key=lambda x: x[1], reverse=True)[:3]
-    top_dn_sec = sorted(down_sectors.items(), key=lambda x: x[1], reverse=True)[:3]
-    up_sec_txt = ", ".join(f"{_esc(k)}({v})" for k, v in top_up_sec) if top_up_sec else "분산(특정 쏠림 없음)"
-    dn_sec_txt = ", ".join(f"{_esc(k)}({v})" for k, v in top_dn_sec) if top_dn_sec else "분산(특정 쏠림 없음)"
+    up_lines = [
+        f"• {idx+1}. <b>{_esc(x['name'])}</b> ({x['pct']:+.1f}%)"
+        + (f" — {_esc(x['reason'])}" if x.get("reason") else "")
+        for idx, x in enumerate(ups[:10])
+    ]
+    down_lines = [
+        f"• {idx+1}. <b>{_esc(x['name'])}</b> ({x['pct']:+.1f}%)"
+        + (f" — {_esc(x['reason'])}" if x.get("reason") else "")
+        for idx, x in enumerate(downs[:10])
+    ]
 
     lines = [
         f"<b>[스탁콤파스 마감 · 강세/약세 &amp; 섹터] {now_dt.strftime('%m-%d %H:%M')}</b>",
         "",
-        f"🟢 <b>돈 몰린 섹터</b>: {up_sec_txt}",
-        f"🔴 <b>돈 빠진 섹터</b>: {dn_sec_txt}",
+        "🟢 <b>강세 쪽 (돈 몰린 테마)</b>",
+        *up_theme_lines,
+        "",
+        "🔴 <b>약세 쪽 (돈 빠진 테마)</b>",
+        *dn_theme_lines,
         "",
         "<b>▲ 강세(매수세 유입) 상위 10</b>",
         *up_lines,
@@ -1562,7 +1616,7 @@ def build_close_sector_report(now_dt=None):
         "<b>▼ 약세(매도세 유입) 상위 10</b>",
         *down_lines,
         "",
-        "💡 <b>체크 포인트</b>: 강세 섹터 상위 종목들의 거래량이 내일도 이어지는지, 같은 섹터 내 아직 덜 오른 종목(순환매)을 함께 살펴보세요.",
+        "💡 <b>체크 포인트</b>: 위 강세 테마 상위 종목의 거래량이 내일도 이어지는지, 같은 테마 내 아직 덜 오른 종목(순환매)을 함께 살펴보세요.",
     ]
     return "\n".join(lines)
 
