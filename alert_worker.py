@@ -149,7 +149,8 @@ def update_rec_log_and_feedback(new_pick, market_blocked, kis_ctx=None):
     records = load_rec_log()
 
     for rec in records:
-        if rec.get("status") != "OPEN":
+        st_cur = rec.get("status")
+        if st_cur not in ("OPEN", "WIN"):
             continue
         code = str(rec.get("code") or "").zfill(6)
         entry = float(rec.get("entry_price") or 0)
@@ -162,6 +163,13 @@ def update_rec_log_and_feedback(new_pick, market_blocked, kis_ctx=None):
             continue
         after_bars = [b for b in bars if b["date"] > rec.get("date", "")]
         _update_daily_ret_map(rec, after_bars, entry)
+        if after_bars:
+            peak_hi = max(float(b.get("high") or b.get("close") or 0) for b in after_bars)
+            if peak_hi > 0:
+                prev_peak = float(rec.get("peak_ret_pct") or -999.0)
+                rec["peak_ret_pct"] = round(max(prev_peak, (peak_hi / entry - 1) * 100), 2)
+        if st_cur == "WIN":
+            continue
         cur_px = bars[-1]["close"]
         if after_bars:
             for b in after_bars:
@@ -204,36 +212,57 @@ def update_rec_log_and_feedback(new_pick, market_blocked, kis_ctx=None):
 
     if new_pick and new_pick.get("price"):
         code = str(new_pick["code"]).zfill(6)
+        entry_px = int(round(new_pick["price"]))
+        target_px = int(round(new_pick["target2r"]))
+        qty_val = int(new_pick.get("qty") or 1)
         existing = next((r for r in records if r.get("date") == today_iso and r.get("code") == code), None)
-        fl = new_pick.get("fl") or {}
-        fund = new_pick.get("fund") or {}
-        payload = {
-            "date": today_iso,
-            "code": code,
-            "name": new_pick["name"],
-            "mode": "buy" if (new_pick.get("ready") and not market_blocked) else "watch",
-            "market_blocked": bool(market_blocked),
-            "entry_price": int(round(new_pick["price"])),
-            "pref_low": int(round(new_pick["pref_low"])),
-            "stop": int(round(new_pick["stop"])),
-            "target": int(round(new_pick["target2r"])),
-            "qty": int(new_pick.get("qty") or 1),
-            "est_amt": int(round(new_pick.get("est_amt") or new_pick["price"])),
-            "vol_ratio": round(float(new_pick.get("vol_ratio") or 0), 2),
-            "vol_surge": bool(new_pick.get("vol_surge")),
-            "near_high": bool(new_pick.get("near_high")),
-            "foreign_3d": bool(fl.get("foreign_3d")),
-            "inst_3d": bool(fl.get("inst_3d")),
-            "per": fund.get("per"),
-            "status": "OPEN",
-            "last_price": int(round(new_pick["price"])),
-            "last_ret_pct": 0.0,
-        }
-        if existing is not None:
-            if existing.get("status") == "OPEN":
-                existing.update(payload)
-        else:
-            records.append(payload)
+        # 최근 7일(약 5거래일) 내 동일 종목 중복 기록 방지
+        dup_recent = False
+        if existing is None:
+            try:
+                t_dt = datetime.strptime(today_iso, "%Y-%m-%d")
+                for r in records:
+                    if str(r.get("code") or "").zfill(6) != code:
+                        continue
+                    r_dt_s = str(r.get("date") or "")
+                    if not r_dt_s:
+                        continue
+                    if (t_dt - datetime.strptime(r_dt_s, "%Y-%m-%d")).days <= 7:
+                        dup_recent = True
+                        break
+            except Exception:
+                pass
+        # 목표가가 매수가 이하인 역전/추격 신호는 신규 기록 제외
+        if target_px > entry_px and not dup_recent:
+            fl = new_pick.get("fl") or {}
+            fund = new_pick.get("fund") or {}
+            payload = {
+                "date": today_iso,
+                "code": code,
+                "name": new_pick["name"],
+                "mode": "buy" if (new_pick.get("ready") and not market_blocked) else "watch",
+                "market_blocked": bool(market_blocked),
+                "entry_price": entry_px,
+                "pref_low": int(round(new_pick["pref_low"])),
+                "stop": int(round(new_pick["stop"])),
+                "target": target_px,
+                "qty": qty_val,
+                "est_amt": entry_px * qty_val,
+                "vol_ratio": round(float(new_pick.get("vol_ratio") or 0), 2),
+                "vol_surge": bool(new_pick.get("vol_surge")),
+                "near_high": bool(new_pick.get("near_high")),
+                "foreign_3d": bool(fl.get("foreign_3d")),
+                "inst_3d": bool(fl.get("inst_3d")),
+                "per": fund.get("per"),
+                "status": "OPEN",
+                "last_price": entry_px,
+                "last_ret_pct": 0.0,
+            }
+            if existing is not None:
+                if existing.get("status") == "OPEN":
+                    existing.update(payload)
+            else:
+                records.append(payload)
 
     # 20건 이상 누적 시, 과거 종료 종목 중 D+20 일별 종가가 덜 채워진 기록을 자동 보정
     if len(records) >= HOLDING_STATS_MIN_RECORDS:
@@ -275,7 +304,7 @@ def _build_rec_scoreboard_text(records, today_iso=None):
         if q <= 0 and e > 0:
             risk = max(1.0, e - s) if (0 < s < e) else e * 0.05
             q = max(1, int(MAX_LOSS_PER_TRADE // risk))
-        amt = int(round(rec.get("est_amt") or (e * q)))
+        amt = int(round(e * q)) if (e > 0 and q > 0) else int(round(rec.get("est_amt") or 0))
         cur_p = float(rec.get("exit_price") or rec.get("last_price") or 0)
         if cur_p > 0 and e > 0 and q > 0:
             pnl = int(round((cur_p - e) * q))
@@ -283,7 +312,9 @@ def _build_rec_scoreboard_text(records, today_iso=None):
             pnl = int(round(amt * float(rec.get("last_ret_pct") or 0.0) / 100.0))
         return q, amt, pnl
 
-    total_pnl_krw = sum(_rec_size_and_pnl(r)[2] for r in records)
+    realized_pnl_krw = sum(_rec_size_and_pnl(r)[2] for r in records if r.get("status") in ("WIN", "LOSS", "EXPIRED"))
+    open_pnl_krw = sum(_rec_size_and_pnl(r)[2] for r in records if r.get("status") == "OPEN")
+    total_pnl_krw = realized_pnl_krw + open_pnl_krw
 
     # 최근 15건까지 순번 유지하며 표시 (전체가 20건이면 6번~20번 표시)
     show_start = max(0, total_n - 15)
@@ -301,7 +332,9 @@ def _build_rec_scoreboard_text(records, today_iso=None):
         amt_txt = f"약 {amt // 10000:,}만" if amt >= 10000 else f"{amt:,}원"
 
         if st == "WIN":
-            st_txt = f"🎯수익 ({ret:+.1f}%)"
+            pk = r.get("peak_ret_pct")
+            pk_txt = f" · 고점 {float(pk):+.1f}%" if (pk is not None and float(pk) > ret + 0.3) else ""
+            st_txt = f"🎯수익 ({ret:+.1f}%{pk_txt})"
         elif st == "LOSS":
             reason = r.get("exit_reason") or "손절이탈"
             st_txt = f"⛔{_esc(reason)} ({ret:+.1f}%)"
@@ -337,7 +370,7 @@ def _build_rec_scoreboard_text(records, today_iso=None):
         "",
         f"📊 <b>누적 요약 (총 {total_n}개 종목)</b>",
         f"• 전체 성공률: {all_acc} · 진행중 {opens}건",
-        f"• 누적 가상손익: <b>{total_pnl_krw:+,}원</b> (종목당 손실 5만 기준)",
+        f"• 누적 가상손익: <b>{total_pnl_krw:+,}원</b> (확정 {realized_pnl_krw:+,}원 · 진행중 {open_pnl_krw:+,}원)",
         f"• 공식 [매수]: {buy_acc} | [관찰]: {watch_acc}",
     ])
     lines.extend(_build_holding_period_stats(records))
