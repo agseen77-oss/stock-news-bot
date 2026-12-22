@@ -1421,20 +1421,54 @@ def _format_candidate_block(x, prefix="•"):
 
 
 def fetch_kr_index_quote(sym="^KS11"):
-    """Yahoo Finance에서 코스피/코스닥 현재 지수 및 전일 대비 등락률 반환."""
+    """네이버 모바일 API(1순위)에서 코스피/코스닥 실시간 지수 및 전일 대비 등락률 반환."""
+    idx_code = "KOSDAQ" if sym == "^KQ11" else "KOSPI"
     try:
         r = requests.get(
-            f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}?range=5d&interval=1d",
+            f"https://m.stock.naver.com/api/index/{idx_code}/basic",
+            headers={"User-Agent": HEADERS["User-Agent"], "Referer": "https://m.stock.naver.com/"},
+            timeout=6,
+        )
+        if r.status_code == 200:
+            d = r.json() or {}
+            px = _to_num(d.get("closePrice"), None)
+            pct = _to_num(d.get("fluctuationsRatio"), None)
+            if px is not None and px > 0:
+                if pct is None:
+                    diff = _to_num(d.get("compareToPreviousClosePrice"), None)
+                    if diff is not None and (px - diff) > 0:
+                        pct = diff / (px - diff) * 100.0
+                return px, pct
+    except Exception:
+        pass
+
+    # 보조: Yahoo Finance (직전 거래일 날짜가 오늘보다 이전인 가장 최신 종가와 비교)
+    try:
+        r = requests.get(
+            f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}?range=10d&interval=1d",
             headers=HEADERS,
             timeout=6,
         )
         res = (r.json().get("chart", {}).get("result") or [{}])[0]
+        meta = res.get("meta") or {}
+        ts_list = res.get("timestamp") or []
         cl = ((res.get("indicators") or {}).get("quote") or [{}])[0].get("close") or []
-        vals = [float(c) for c in cl if c is not None]
-        if len(vals) >= 2 and vals[-2] > 0:
-            return vals[-1], (vals[-1] / vals[-2] - 1) * 100
-        if vals:
-            return vals[-1], None
+        today_iso = now_kst().strftime("%Y-%m-%d")
+        prev_close = None
+        for ts, c in zip(ts_list, cl):
+            if c is None:
+                continue
+            dt_iso = datetime.fromtimestamp(ts, tz=KST).strftime("%Y-%m-%d")
+            if dt_iso < today_iso:
+                prev_close = float(c)
+        cur_px = _to_num(meta.get("regularMarketPrice"), None)
+        if cur_px is None:
+            vals = [float(c) for c in cl if c is not None]
+            cur_px = vals[-1] if vals else None
+        if cur_px is not None and prev_close and prev_close > 0:
+            return cur_px, (cur_px / prev_close - 1) * 100.0
+        if cur_px is not None:
+            return cur_px, None
     except Exception:
         pass
     return None, None
