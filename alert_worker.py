@@ -153,6 +153,8 @@ def update_rec_log_and_feedback(new_pick, market_blocked, kis_ctx=None):
             "pref_low": int(round(new_pick["pref_low"])),
             "stop": int(round(new_pick["stop"])),
             "target": int(round(new_pick["target2r"])),
+            "qty": int(new_pick.get("qty") or 1),
+            "est_amt": int(round(new_pick.get("est_amt") or new_pick["price"])),
             "vol_ratio": round(float(new_pick.get("vol_ratio") or 0), 2),
             "vol_surge": bool(new_pick.get("vol_surge")),
             "near_high": bool(new_pick.get("near_high")),
@@ -187,6 +189,23 @@ def _build_rec_scoreboard_text(records, today_iso=None):
         lines.append("• 아직 누적된 추천주 기록이 없습니다.")
         return "\n".join(lines)
 
+    def _rec_size_and_pnl(rec):
+        e = float(rec.get("entry_price") or 0)
+        s = float(rec.get("stop") or 0)
+        q = int(rec.get("qty") or 0)
+        if q <= 0 and e > 0:
+            risk = max(1.0, e - s) if (0 < s < e) else e * 0.05
+            q = max(1, int(MAX_LOSS_PER_TRADE // risk))
+        amt = int(round(rec.get("est_amt") or (e * q)))
+        cur_p = float(rec.get("exit_price") or rec.get("last_price") or 0)
+        if cur_p > 0 and e > 0 and q > 0:
+            pnl = int(round((cur_p - e) * q))
+        else:
+            pnl = int(round(amt * float(rec.get("last_ret_pct") or 0.0) / 100.0))
+        return q, amt, pnl
+
+    total_pnl_krw = sum(_rec_size_and_pnl(r)[2] for r in records)
+
     # 최근 15건까지 순번 유지하며 표시 (전체가 20건이면 6번~20번 표시)
     show_start = max(0, total_n - 15)
     for idx in range(show_start, total_n):
@@ -199,6 +218,8 @@ def _build_rec_scoreboard_text(records, today_iso=None):
         entry = int(round(float(r.get("entry_price") or 0)))
         tgt = int(round(float(r.get("target") or 0)))
         stp = int(round(float(r.get("stop") or 0)))
+        qty, amt, pnl = _rec_size_and_pnl(r)
+        amt_txt = f"약 {amt // 10000:,}만" if amt >= 10000 else f"{amt:,}원"
 
         if st == "WIN":
             st_txt = f"🎯수익 ({ret:+.1f}%)"
@@ -212,7 +233,8 @@ def _build_rec_scoreboard_text(records, today_iso=None):
 
         lines.append(
             f"<b>{no}.</b> {d_short} {m_tag} <b>{_esc(r.get('name', '-'))}</b> — {st_txt}\n"
-            f"   매수 {entry:,} | 목표 {tgt:,} | 손절 {stp:,}"
+            f"   매수 {entry:,} | 목표 {tgt:,} | 손절 {stp:,}\n"
+            f"   추천 {qty:,}주({amt_txt}) | 손익 <b>{pnl:+,}원</b>"
         )
 
     if show_start > 0:
@@ -236,6 +258,7 @@ def _build_rec_scoreboard_text(records, today_iso=None):
         "",
         f"📊 <b>누적 요약 (총 {total_n}개 종목)</b>",
         f"• 전체 성공률: {all_acc} · 진행중 {opens}건",
+        f"• 누적 가상손익: <b>{total_pnl_krw:+,}원</b> (종목당 손실 5만 기준)",
         f"• 공식 [매수]: {buy_acc} | [관찰]: {watch_acc}",
     ])
     return "\n".join(lines)
