@@ -16,13 +16,13 @@
     "inst_3d": false,
     "per": 11.06,
     "status": "OPEN",
-    "last_price": 19370.0,
-    "last_ret_pct": 0.57,
+    "last_price": 19620.0,
+    "last_ret_pct": 1.87,
     "daily_ret": {
       "1": -0.73,
       "2": 0.57
     },
-    "peak_ret_pct": 0.57
+    "peak_ret_pct": 1.97
   },
   {
     "date": "2026-12-21",
@@ -41,13 +41,13 @@
     "inst_3d": false,
     "per": 6.88,
     "status": "OPEN",
-    "last_price": 23000.0,
-    "last_ret_pct": 1.55,
+    "last_price": 23450.0,
+    "last_ret_pct": 3.53,
     "daily_ret": {
       "1": 2.43,
       "2": 1.55
     },
-    "peak_ret_pct": 4.42
+    "peak_ret_pct": 5.3
   },
   {
     "date": "2026-12-21",
@@ -75,7 +75,7 @@
     "exit_reason": "목표달성",
     "exit_date": "2026-12-22",
     "exit_price": 26850.0,
-    "peak_ret_pct": 8.12
+    "peak_ret_pct": 8.81
   },
   {
     "date": "2026-12-22",
@@ -101,7 +101,7 @@
     "daily_ret": {
       "1": -0.37
     },
-    "peak_ret_pct": 1.49,
+    "peak_ret_pct": 2.14,
     "exit_reason": "목표달성",
     "exit_date": "2026-12-23",
     "exit_price": 26850.0
@@ -125,7 +125,7 @@
     "inst_3d": false,
     "per": 7.43,
     "status": "OPEN",
-    "last_price": 12240,
-    "last_ret_pct": 0.0
+    "last_price": 12780.0,
+    "last_ret_pct": 4.41
   }
 ]
