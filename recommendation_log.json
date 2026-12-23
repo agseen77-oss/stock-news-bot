@@ -16,12 +16,13 @@
     "inst_3d": false,
     "per": 11.06,
     "status": "OPEN",
-    "last_price": 19130.0,
-    "last_ret_pct": -0.67,
+    "last_price": 19370.0,
+    "last_ret_pct": 0.57,
     "daily_ret": {
-      "1": -0.73
+      "1": -0.73,
+      "2": 0.57
     },
-    "peak_ret_pct": -0.36
+    "peak_ret_pct": 0.57
   },
   {
     "date": "2026-12-21",
@@ -40,10 +41,11 @@
     "inst_3d": false,
     "per": 6.88,
     "status": "OPEN",
-    "last_price": 22950.0,
-    "last_ret_pct": 1.32,
+    "last_price": 23000.0,
+    "last_ret_pct": 1.55,
     "daily_ret": {
-      "1": 2.43
+      "1": 2.43,
+      "2": 1.55
     },
     "peak_ret_pct": 4.42
   },
@@ -67,12 +69,13 @@
     "last_price": 26850.0,
     "last_ret_pct": 6.34,
     "daily_ret": {
-      "1": 6.53
+      "1": 6.53,
+      "2": 6.14
     },
     "exit_reason": "목표달성",
     "exit_date": "2026-12-22",
     "exit_price": 26850.0,
-    "peak_ret_pct": 7.33
+    "peak_ret_pct": 8.12
   },
   {
     "date": "2026-12-22",
@@ -90,10 +93,39 @@
     "foreign_3d": false,
     "inst_3d": false,
     "per": null,
-    "status": "OPEN",
-    "last_price": 26950.0,
-    "last_ret_pct": 0.19,
+    "status": "WIN",
+    "last_price": 26850.0,
+    "last_ret_pct": -0.19,
     "qty": 62,
-    "est_amt": 1565500
+    "est_amt": 1565500,
+    "daily_ret": {
+      "1": -0.37
+    },
+    "peak_ret_pct": 1.49,
+    "exit_reason": "목표달성",
+    "exit_date": "2026-12-23",
+    "exit_price": 26850.0
+  },
+  {
+    "date": "2026-12-23",
+    "code": "005440",
+    "name": "현대지에프홀딩스",
+    "mode": "watch",
+    "market_blocked": true,
+    "entry_price": 12240,
+    "pref_low": 11990,
+    "stop": 11020,
+    "target": 13930,
+    "qty": 51,
+    "est_amt": 624240,
+    "vol_ratio": 0.33,
+    "vol_surge": false,
+    "near_high": false,
+    "foreign_3d": false,
+    "inst_3d": false,
+    "per": 7.43,
+    "status": "OPEN",
+    "last_price": 12240,
+    "last_ret_pct": 0.0
   }
 ]
