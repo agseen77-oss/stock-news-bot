@@ -22,7 +22,7 @@
       "1": -0.73,
       "2": 0.57
     },
-    "peak_ret_pct": 1.97
+    "peak_ret_pct": 2.08
   },
   {
     "date": "2026-12-21",
@@ -41,13 +41,13 @@
     "inst_3d": false,
     "per": 6.88,
     "status": "OPEN",
-    "last_price": 23450.0,
-    "last_ret_pct": 3.53,
+    "last_price": 23400.0,
+    "last_ret_pct": 3.31,
     "daily_ret": {
       "1": 2.43,
       "2": 1.55
     },
-    "peak_ret_pct": 5.3
+    "peak_ret_pct": 5.74
   },
   {
     "date": "2026-12-21",
@@ -125,7 +125,7 @@
     "inst_3d": false,
     "per": 7.43,
     "status": "OPEN",
-    "last_price": 12780.0,
-    "last_ret_pct": 4.41
+    "last_price": 12800.0,
+    "last_ret_pct": 4.58
   }
 ]
