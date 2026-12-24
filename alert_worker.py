@@ -1529,17 +1529,39 @@ _THEME_RULES = [
 
 
 def _classify_stock_theme(name, industry="", summary=""):
-    """종목명·업종·기업개요를 조합해 사람이 읽기 쉬운 테마/섹터 라벨로 분류."""
+    """종목명·네이버 업종을 우선 기준으로 분류하고, 기업개요는 희토류/전력 등 핵심 키워드만 보조 사용."""
     name_s = str(name or "")
     ind_s = str(industry or "")
-    blob = f"{name_s} {ind_s} {str(summary or '')[:160]}"
-    if any(k in blob for k in ("희토류", "페라이트", "유니온머티리얼", "유니온")):
+    head = f"{name_s} {ind_s}"
+    blob = f"{head} {str(summary or '')[:120]}"
+
+    # 1) 종목명 직접 판별 (가장 정확)
+    if any(k in name_s for k in ("유니온머티리얼", "유니온", "삼화전자")):
         return "희토류·소재"
-    if any(k in name_s for k in ("홀딩스", "지주")) or name_s in ("BGF", "GS", "LS", "CJ", "두산"):
+    if any(k in name_s for k in ("에코에너지", "전선", "변압기", "한전기술", "제룡전기", "효성중공업", "일진전기")):
+        return "전력·인프라"
+    if any(k in name_s for k in ("건설",)):
+        return "건설"
+    if any(k in name_s for k in ("기계",)):
+        return "기계·장비"
+    if any(k in name_s for k in ("홀딩스", "지주")) or name_s in ("BGF", "GS", "LS", "CJ", "두산", "웅진"):
         return "지주사"
+
+    # 2) 종목명 + 네이버 업종 기준 매칭
     for label, kws in _THEME_RULES:
+        if any(k in head for k in kws):
+            return label
+
+    # 3) 보조: 기업개요에서는 오분류가 적은 핵심 테마만 확인
+    for label, kws in (
+        ("희토류·소재", ("희토류", "페라이트", "마그네트")),
+        ("반도체·장비", ("반도체", "HBM", "웨이퍼", "PCB")),
+        ("전력·인프라", ("초고압", "변압기", "송전", "배전", "원전")),
+        ("철강", ("철강", "제강", "강관", "강선")),
+    ):
         if any(k in blob for k in kws):
             return label
+
     return ind_s or "기타"
 
 
@@ -1701,9 +1723,14 @@ def run_daily():
         eval_str = f"{eval_amt:,}원" if eval_amt > 0 else "-"
         avg_str = f"{int(round(avg)):,}원" if avg > 0 else "-"
         if pnl_amt is not None:
-            pnl_str = f"{pnl_amt:+,}원 ({avg_ret})"
+            if pnl_amt >= 0:
+                pnl_dot, pnl_lbl = "🔴", "수익"
+            else:
+                pnl_dot, pnl_lbl = "🔵", "손실"
+            pnl_str = f"{pnl_lbl} <b>{pnl_amt:+,}원 ({avg_ret})</b>"
         else:
-            pnl_str = f"{avg_ret}"
+            pnl_dot = "⚪"
+            pnl_str = f"손익 {avg_ret}"
 
         if gap20 is None:
             trend_txt = "흐름 확인중"
@@ -1747,9 +1774,9 @@ def run_daily():
         urgent_flag = 1 if (weak_score >= 100 or weak_score == 0 and h.get("target") or cut7_tag) else 0
         holding_blocks.append((
             (urgent_flag, weak_score, eval_amt),
-            f"• <b>{_esc(h['name'])}</b> {px_txt} ({dp_txt}) [{fb_txt}]\n"
+            f"• {pnl_dot} <b>{_esc(h['name'])}</b> {px_txt} ({dp_txt}) [{fb_txt.replace('🟠', '').replace('🟡', '').replace('🟢', '').strip()}]\n"
             f"  {qty:,}주 · 평단 {avg_str} · 평가 {eval_str}\n"
-            f"  손익 {pnl_str} | {trend_txt}{extra_str}{cut7_tag}"
+            f"  {pnl_str} | {trend_txt}{extra_str}{cut7_tag}"
         ))
 
     msg1_lines = [
