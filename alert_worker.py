@@ -1009,6 +1009,19 @@ def fetch_stock_snapshot(code, kis_ctx=None, buy_date=None):
         except Exception:
             pass
 
+    auto_stop, auto_target = None, None
+    if bars and px and px > 0:
+        low20 = min(float(b["low"]) for b in bars[-20:] if b.get("low"))
+        if 0 < low20 < px:
+            auto_stop = low20
+        hi60 = max(float(b["high"]) for b in bars[-60:] if b.get("high"))
+        if ma60 and ma60 >= px * 1.03:
+            auto_target = ma60
+        elif hi60 and hi60 >= px * 1.03:
+            auto_target = hi60
+        elif auto_stop and (px - auto_stop) > 0:
+            auto_target = px + 2.0 * (px - auto_stop)
+
     hold_td, hold_cal = count_hold_trading_days(bars, buy_date)
     return {
         "price": px,
@@ -1018,6 +1031,8 @@ def fetch_stock_snapshot(code, kis_ctx=None, buy_date=None):
         "ma20_gap_pct": ma20_gap_pct,
         "above_ma20": above_ma20,
         "above_ma60": above_ma60,
+        "auto_stop": auto_stop,
+        "auto_target": auto_target,
         "hold_td": hold_td,
         "hold_cal": hold_cal,
     }
@@ -1779,11 +1794,25 @@ def run_daily():
 
         extra_str = (" · " + ", ".join(_esc(t) for t in extra_tags)) if extra_tags else ""
         urgent_flag = 1 if (weak_score >= 100 or weak_score == 0 and h.get("target") or cut7_tag) else 0
+        tgt_parts = []
+        if h.get("target") and px and px > 0:
+            up_t = (float(h["target"]) / px - 1) * 100
+            tgt_parts.append(f"목표 {int(round(h['target'])):,}원({up_t:+.1f}%)")
+        elif snap.get("auto_target") and px and px > 0:
+            at = snap["auto_target"]
+            up_a = (at / px - 1) * 100
+            tgt_parts.append(f"목표(차트) {int(round(at)):,}원({up_a:+.1f}%)")
+        if h.get("stop"):
+            tgt_parts.append(f"손절 {int(round(h['stop'])):,}원")
+        elif snap.get("auto_stop"):
+            tgt_parts.append(f"지지 {int(round(snap['auto_stop'])):,}원")
+        tgt_line = ("\n  " + " | ".join(tgt_parts)) if tgt_parts else ""
+
         holding_blocks.append((
             (urgent_flag, weak_score, eval_amt),
             f"• {pnl_dot} <b>{_esc(h['name'])}</b> {px_txt} ({dp_txt}) [{fb_txt.replace('🟠', '').replace('🟡', '').replace('🟢', '').strip()}]\n"
             f"  {qty:,}주 · 평단 {avg_str} · 평가 {eval_str}\n"
-            f"  {pnl_str} | {trend_txt}{extra_str}{cut7_tag}"
+            f"  {pnl_str} | {trend_txt}{extra_str}{cut7_tag}{tgt_line}"
         ))
 
     msg1_lines = [
