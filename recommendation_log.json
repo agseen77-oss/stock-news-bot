@@ -16,8 +16,8 @@
     "inst_3d": false,
     "per": 11.06,
     "status": "OPEN",
-    "last_price": 19490.0,
-    "last_ret_pct": 1.19,
+    "last_price": 19590.0,
+    "last_ret_pct": 1.71,
     "daily_ret": {
       "1": -0.73,
       "2": 0.57,
@@ -42,14 +42,14 @@
     "inst_3d": false,
     "per": 6.88,
     "status": "OPEN",
-    "last_price": 23850.0,
-    "last_ret_pct": 5.3,
+    "last_price": 24050.0,
+    "last_ret_pct": 6.18,
     "daily_ret": {
       "1": 2.43,
       "2": 1.55,
       "3": 5.08
     },
-    "peak_ret_pct": 5.74
+    "peak_ret_pct": 6.18
   },
   {
     "date": "2026-12-21",
@@ -129,8 +129,8 @@
     "inst_3d": false,
     "per": 7.43,
     "status": "OPEN",
-    "last_price": 13030.0,
-    "last_ret_pct": 6.45,
+    "last_price": 12920.0,
+    "last_ret_pct": 5.56,
     "daily_ret": {
       "1": 4.98
     },
@@ -155,8 +155,8 @@
     "inst_3d": false,
     "per": 4.7,
     "status": "OPEN",
-    "last_price": 38100.0,
-    "last_ret_pct": 0.0
+    "last_price": 38050.0,
+    "last_ret_pct": -0.13
   },
   {
     "date": "2026-12-24",
@@ -177,7 +177,7 @@
     "inst_3d": false,
     "per": 37.68,
     "status": "OPEN",
-    "last_price": 41600,
-    "last_ret_pct": 0.0
+    "last_price": 41350.0,
+    "last_ret_pct": -0.6
   }
 ]
