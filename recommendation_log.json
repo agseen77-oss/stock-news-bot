@@ -16,8 +16,8 @@
     "inst_3d": false,
     "per": 11.06,
     "status": "OPEN",
-    "last_price": 19590.0,
-    "last_ret_pct": 1.71,
+    "last_price": 19470.0,
+    "last_ret_pct": 1.09,
     "daily_ret": {
       "1": -0.73,
       "2": 0.57,
@@ -42,14 +42,14 @@
     "inst_3d": false,
     "per": 6.88,
     "status": "OPEN",
-    "last_price": 24050.0,
-    "last_ret_pct": 6.18,
+    "last_price": 23050.0,
+    "last_ret_pct": 1.77,
     "daily_ret": {
       "1": 2.43,
       "2": 1.55,
       "3": 5.08
     },
-    "peak_ret_pct": 6.18
+    "peak_ret_pct": 6.62
   },
   {
     "date": "2026-12-21",
@@ -129,12 +129,12 @@
     "inst_3d": false,
     "per": 7.43,
     "status": "OPEN",
-    "last_price": 12920.0,
-    "last_ret_pct": 5.56,
+    "last_price": 13090.0,
+    "last_ret_pct": 6.94,
     "daily_ret": {
       "1": 4.98
     },
-    "peak_ret_pct": 6.54
+    "peak_ret_pct": 7.68
   },
   {
     "date": "2026-12-24",
@@ -142,21 +142,21 @@
     "name": "한국가스공사",
     "mode": "watch",
     "market_blocked": true,
-    "entry_price": 38100,
-    "pref_low": 36260,
+    "entry_price": 37700,
+    "pref_low": 36240,
     "stop": 34650,
-    "target": 39480,
+    "target": 39420,
     "qty": 31,
-    "est_amt": 1181100,
-    "vol_ratio": 0.5,
-    "vol_surge": false,
+    "est_amt": 1168700,
+    "vol_ratio": 1.82,
+    "vol_surge": true,
     "near_high": true,
     "foreign_3d": false,
     "inst_3d": false,
-    "per": 4.7,
+    "per": 4.65,
     "status": "OPEN",
-    "last_price": 38050.0,
-    "last_ret_pct": -0.13
+    "last_price": 37700,
+    "last_ret_pct": 0.0
   },
   {
     "date": "2026-12-24",
@@ -177,7 +177,7 @@
     "inst_3d": false,
     "per": 37.68,
     "status": "OPEN",
-    "last_price": 41350.0,
-    "last_ret_pct": -0.6
+    "last_price": 40850.0,
+    "last_ret_pct": -1.8
   }
 ]
