@@ -370,7 +370,7 @@ def _build_rec_scoreboard_text(records, today_iso=None):
         "",
         f"📊 <b>누적 요약 (총 {total_n}개 종목)</b>",
         f"• 전체 성공률: {all_acc} · 진행중 {opens}건",
-        f"• 누적 가상손익: <b>{total_pnl_krw:+,}원</b> (확정 {realized_pnl_krw:+,}원 · 진행중 {open_pnl_krw:+,}원)",
+        f"• {'🔴' if total_pnl_krw >= 0 else '🔵'} 누적 가상손익: <b>{total_pnl_krw:+,}원</b> (확정 {realized_pnl_krw:+,}원 · 진행중 {open_pnl_krw:+,}원)",
         f"• 공식 [매수]: {buy_acc} | [관찰]: {watch_acc}",
     ])
     lines.extend(_build_holding_period_stats(records))
@@ -1786,11 +1786,13 @@ def run_daily():
         total_pnl = total_eval - total_cost
         total_ret = (total_eval / total_cost - 1) * 100
         day_label = "전일" if now.hour < 9 else "오늘"
+        tot_dot = "🔴" if total_pnl >= 0 else "🔵"
+        day_dot = "🔴" if total_day_pnl >= 0 else "🔵"
         msg1_lines.extend([
             "",
             f"💰 <b>계좌 요약</b>",
             f"• 총 평가 <b>{total_eval:,}원</b> (매입 {total_cost:,}원)",
-            f"• 총 손익 <b>{total_pnl:+,}원 ({total_ret:+.1f}%)</b> | {day_label} <b>{total_day_pnl:+,}원</b>",
+            f"• {tot_dot} 총 손익 <b>{total_pnl:+,}원 ({total_ret:+.1f}%)</b> | {day_dot} {day_label} <b>{total_day_pnl:+,}원</b>",
         ])
     msg1_lines.append("")
     holding_blocks.sort(key=lambda item: item[0], reverse=True)
