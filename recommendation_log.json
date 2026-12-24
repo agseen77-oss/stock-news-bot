@@ -16,8 +16,8 @@
     "inst_3d": false,
     "per": 11.06,
     "status": "OPEN",
-    "last_price": 19450.0,
-    "last_ret_pct": 0.99,
+    "last_price": 19490.0,
+    "last_ret_pct": 1.19,
     "daily_ret": {
       "1": -0.73,
       "2": 0.57,
@@ -42,8 +42,8 @@
     "inst_3d": false,
     "per": 6.88,
     "status": "OPEN",
-    "last_price": 23800.0,
-    "last_ret_pct": 5.08,
+    "last_price": 23850.0,
+    "last_ret_pct": 5.3,
     "daily_ret": {
       "1": 2.43,
       "2": 1.55,
@@ -78,7 +78,7 @@
     "exit_reason": "목표달성",
     "exit_date": "2026-12-22",
     "exit_price": 26850.0,
-    "peak_ret_pct": 11.09
+    "peak_ret_pct": 11.29
   },
   {
     "date": "2026-12-22",
@@ -105,7 +105,7 @@
       "1": -0.37,
       "2": 2.42
     },
-    "peak_ret_pct": 4.28,
+    "peak_ret_pct": 4.46,
     "exit_reason": "목표달성",
     "exit_date": "2026-12-23",
     "exit_price": 26850.0
@@ -129,12 +129,12 @@
     "inst_3d": false,
     "per": 7.43,
     "status": "OPEN",
-    "last_price": 12850.0,
-    "last_ret_pct": 4.98,
+    "last_price": 13030.0,
+    "last_ret_pct": 6.45,
     "daily_ret": {
       "1": 4.98
     },
-    "peak_ret_pct": 5.8
+    "peak_ret_pct": 6.54
   },
   {
     "date": "2026-12-24",
@@ -155,7 +155,29 @@
     "inst_3d": false,
     "per": 4.7,
     "status": "OPEN",
-    "last_price": 38100,
+    "last_price": 38100.0,
+    "last_ret_pct": 0.0
+  },
+  {
+    "date": "2026-12-24",
+    "code": "068760",
+    "name": "셀트리온제약",
+    "mode": "watch",
+    "market_blocked": true,
+    "entry_price": 41600,
+    "pref_low": 41458,
+    "stop": 39500,
+    "target": 45372,
+    "qty": 25,
+    "est_amt": 1040000,
+    "vol_ratio": 0.15,
+    "vol_surge": false,
+    "near_high": false,
+    "foreign_3d": false,
+    "inst_3d": false,
+    "per": 37.68,
+    "status": "OPEN",
+    "last_price": 41600,
     "last_ret_pct": 0.0
   }
 ]
