@@ -343,10 +343,17 @@ def _build_rec_scoreboard_text(records, today_iso=None):
         else:
             st_txt = f"⏳진행중 ({ret:+.1f}%)"
 
+        if pnl > 0:
+            p_dot, p_lbl = "🔴", "수익"
+        elif pnl < 0:
+            p_dot, p_lbl = "🔵", "손실"
+        else:
+            p_dot, p_lbl = "⚪", "보합"
+
         lines.append(
-            f"<b>{no}.</b> {d_short} {m_tag} <b>{_esc(r.get('name', '-'))}</b> — {st_txt}\n"
+            f"<b>{no}.</b> {p_dot} {d_short} {m_tag} <b>{_esc(r.get('name', '-'))}</b> — {st_txt}\n"
             f"   매수 {entry:,} | 목표 {tgt:,} | 손절 {stp:,}\n"
-            f"   추천 {qty:,}주({amt_txt}) | 손익 <b>{pnl:+,}원</b>"
+            f"   추천 {qty:,}주({amt_txt}) | {p_lbl} <b>{pnl:+,}원</b>"
         )
 
     if show_start > 0:
