@@ -1718,6 +1718,9 @@ def run_daily():
     total_cost = 0
     total_eval = 0
     total_day_pnl = 0
+    day_up_cnt = 0
+    day_dn_cnt = 0
+    day_flat_cnt = 0
 
     for h in holdings:
         snap = fetch_stock_snapshot(h["code"], kis_ctx, buy_date=h.get("buy_date"))
@@ -1728,7 +1731,17 @@ def run_daily():
         qty = int(h.get("qty") or 0)
         avg = float(h.get("avg") or 0)
         px_txt = f"{int(round(px)):,}원" if px else "-"
-        dp_txt = f"{dp:+.1f}%" if dp is not None else "-"
+        if dp is None:
+            dp_txt = "-"
+        elif dp > 0:
+            day_up_cnt += 1
+            dp_txt = f"🔺{dp:+.1f}%"
+        elif dp < 0:
+            day_dn_cnt += 1
+            dp_txt = f"🔹{dp:+.1f}%"
+        else:
+            day_flat_cnt += 1
+            dp_txt = f"{dp:+.1f}%"
         avg_ret_val = (px / avg - 1) * 100 if (px and avg) else None
         avg_ret = f"{avg_ret_val:+.1f}%" if avg_ret_val is not None else "-"
 
@@ -1829,6 +1842,7 @@ def run_daily():
             f"💰 <b>계좌 요약</b>",
             f"• 총 평가 <b>{total_eval:,}원</b> (매입 {total_cost:,}원)",
             f"• {tot_dot} 총 손익 <b>{total_pnl:+,}원 ({total_ret:+.1f}%)</b> | {day_dot} {day_label} <b>{total_day_pnl:+,}원</b>",
+            f"• 오늘 종목 현황: 🔺상승 <b>{day_up_cnt}</b> · 🔹하락 <b>{day_dn_cnt}</b>" + (f" · 보합 {day_flat_cnt}" if day_flat_cnt else ""),
         ])
     msg1_lines.append("")
     holding_blocks.sort(key=lambda item: item[0], reverse=True)
