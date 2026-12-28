@@ -1538,7 +1538,7 @@ _ETF_EXCLUDE_KW = (
 
 _THEME_RULES = [
     ("희토류·소재", ("희토류", "페라이트", "마그네트", "자석", "유니온머티리얼", "유니온")),
-    ("지주사", ("홀딩스", "지주", "BGF", "GS", "CJ", "SK", "LG")),
+    ("지주사", ("홀딩스", "지주")),
     ("반도체·장비", ("반도체", "PCB", "기판", "웨이퍼", "HBM", "디아이", "대덕전자", "코리아써키트")),
     ("철강", ("철강", "제강", "강관", "강선", "영흥", "세아제강")),
     ("전력·인프라", ("전선", "변압기", "전기장비", "전력", "송전", "배전")),
@@ -1548,6 +1548,50 @@ _THEME_RULES = [
     ("조선·방산", ("조선", "방산", "항공", "해양", "엔진")),
     ("금융·보험", ("카드", "증권", "은행", "금융", "보험", "화재", "생명")),
 ]
+
+
+_THEME_PEER_MAP = {
+    "희토류·소재": [("075970", "동국알앤에스"), ("285490", "노바텍"), ("011230", "삼화전자"), ("000910", "유니온")],
+    "전력·인프라": [("033100", "제룡전기"), ("001440", "대한전선"), ("298040", "효성중공업"), ("103590", "일진전기"), ("010120", "LS ELECTRIC")],
+    "철강": [("005490", "POSCO홀딩스"), ("004020", "현대제철"), ("001230", "동국홀딩스"), ("306200", "세아제강지주")],
+    "지주사": [("027410", "BGF"), ("072710", "농심홀딩스"), ("004990", "롯데지주"), ("005440", "현대지에프홀딩스")],
+    "반도체·장비": [("005930", "삼성전자"), ("000660", "SK하이닉스"), ("042700", "한미반도체"), ("067310", "하나마이크론")],
+    "건설": [("000720", "현대건설"), ("047040", "대우건설"), ("375500", "DL이앤씨"), ("028260", "삼성물산")],
+    "제약·바이오": [("068270", "셀트리온"), ("207940", "삼성바이오로직스"), ("128940", "한미약품"), ("000100", "유한양행")],
+    "조선·방산": [("329180", "HD현대중공업"), ("042660", "한화오션"), ("012450", "한화에어로스페이스"), ("079550", "LIG넥스원")],
+    "자동차·부품": [("005380", "현대차"), ("000270", "기아"), ("012330", "현대모비스"), ("018880", "한온시스템")],
+    "화학·소재": [("051910", "LG화학"), ("011170", "롯데케미칼"), ("011780", "금호석유"), ("009830", "한화솔루션")],
+    "금융·보험": [("105560", "KB금융"), ("055550", "신한지주"), ("029780", "삼성카드"), ("005830", "DB손해보험")],
+}
+
+
+def _find_theme_laggards(theme_name, exclude_codes, limit=2):
+    """강세 테마 내 급등 상위에서 제외된 덜 오른·저평가(흑자·저PER 우선) 순환매 관찰 종목 탐색."""
+    peers = _THEME_PEER_MAP.get(theme_name) or []
+    candidates = []
+    for code, name in peers:
+        if code in exclude_codes:
+            continue
+        try:
+            snap = fetch_stock_snapshot(code)
+            pct = snap.get("day_pct")
+            px = snap.get("price")
+            if px and pct is not None and -5.0 <= pct <= 6.0:
+                per = None
+                try:
+                    fund = fetch_stock_fundamentals_naver(code) or {}
+                    p_val = fund.get("per")
+                    if p_val and 0 < float(p_val) < 100:
+                        per = float(p_val)
+                except Exception:
+                    pass
+                # 양수 PER(흑자 저평가) 우선 -> 낮은 등락률 순
+                sort_key = (0 if (per is not None and per <= 20) else 1, per if per is not None else 999.0, pct)
+                candidates.append((sort_key, pct, name, int(round(px)), per))
+        except Exception:
+            continue
+    candidates.sort(key=lambda x: x[0])
+    return [(pct, name, px, per) for _sk, pct, name, px, per in candidates[:limit]]
 
 
 def _classify_stock_theme(name, industry="", summary=""):
@@ -1693,8 +1737,78 @@ def build_close_sector_report(now_dt=None):
         "<b>▼ 약세(매도세 유입) 상위 10</b>",
         *down_lines,
         "",
-        "💡 <b>체크 포인트</b>: 위 강세 테마 상위 종목의 거래량이 내일도 이어지는지, 같은 테마 내 아직 덜 오른 종목(순환매)을 함께 살펴보세요.",
     ]
+
+    # 자연스러운 마감 브리핑 문장 생성 (실제 수집된 테마·종목·뉴스 제목 기반)
+    def _top_theme_phrases(items, max_themes=3):
+        buckets = {}
+        for it in items:
+            th = it.get("theme") or "기타"
+            if th == "기타":
+                continue
+            buckets.setdefault(th, []).append(it)
+        ordered = sorted(buckets.items(), key=lambda kv: (-len(kv[1]), -abs(kv[1][0]["pct"])))
+        phrases = []
+        th_names = [kv[0] for kv in ordered[:max_themes]]
+        for th, grp in ordered[:max_themes]:
+            names = ", ".join(x["name"] for x in grp[:3])
+            phrases.append(f"<b>{_esc(th)}</b>({_esc(names)})")
+        return phrases, th_names
+
+    up_phrases, top_up_themes = _top_theme_phrases(ups[:10], max_themes=3)
+    dn_phrases, top_dn_themes = _top_theme_phrases(downs[:10], max_themes=2)
+    top_up_th = top_up_themes[0] if top_up_themes else ""
+    top_dn_th = top_dn_themes[0] if top_dn_themes else ""
+
+    up_reason_item = next((x for x in ups[:5] if x.get("reason")), None)
+    dn_reason_item = next((x for x in downs[:5] if x.get("reason")), None)
+
+    brief_lines = ["", "💬 <b>오늘의 마감 브리핑</b>"]
+    if up_phrases:
+        brief_lines.append(f"오늘 강세는 {', '.join(up_phrases)} 쪽이 주도했습니다.")
+    if up_reason_item:
+        brief_lines.append(
+            f"• 강세 이슈: <b>{_esc(up_reason_item['name'])}</b> — {_esc(up_reason_item['reason'])}"
+        )
+    else:
+        brief_lines.append("• 강세 이슈: 뚜렷한 단일 뉴스보다 테마 수급 유입·순환매 영향으로 보입니다.")
+
+    if dn_phrases:
+        brief_lines.append(f"약세는 {', '.join(dn_phrases)} 쪽이 두드러졌습니다.")
+    if dn_reason_item:
+        brief_lines.append(
+            f"• 약세 이슈: <b>{_esc(dn_reason_item['name'])}</b> — {_esc(dn_reason_item['reason'])}"
+        )
+    else:
+        brief_lines.append("• 약세 이슈: 뚜렷한 단일 악재보다 차익 실현·매도세 유입 영향으로 보입니다.")
+
+    if top_up_themes:
+        used_codes = {str(x.get("code") or "").zfill(6) for x in ups[:10]}
+        lag_rows = []
+        for th_name in top_up_themes[:3]:
+            if th_name not in _THEME_PEER_MAP:
+                continue
+            lags = _find_theme_laggards(th_name, used_codes, limit=2)
+            if lags:
+                parts = [
+                    f"{_esc(n)}({pc:+.1f}%" + (f" · PER {per:.1f}" if per else "") + ")"
+                    for pc, n, _px, per in lags
+                ]
+                lag_rows.append(f"  - <b>{_esc(th_name)}</b>: " + ", ".join(parts))
+        if lag_rows:
+            brief_lines.append("• 내일 순환매·저평가 관심 (테마별 덜 오른 종목):")
+            brief_lines.extend(lag_rows)
+            if top_dn_th:
+                brief_lines.append(f"• 약세 <b>{_esc(top_dn_th)}</b> 쪽은 낙폭 진정 여부를 함께 체크해 보세요.")
+        else:
+            brief_lines.append(
+                f"• 내일 전망 체크: 강세 <b>{_esc(top_up_th)}</b> 거래량이 이어지는지와 "
+                + (f"약세 <b>{_esc(top_dn_th)}</b>의 낙폭 진정 여부를 함께 살펴보세요." if top_dn_th else "단기 과열 여부를 함께 살펴보세요.")
+            )
+    else:
+        brief_lines.append("• 내일 전망 체크: 강세 상위 종목의 거래량 유지 여부와 수급 순환매를 살펴보세요.")
+
+    lines.extend(brief_lines)
     return "\n".join(lines)
 
 
