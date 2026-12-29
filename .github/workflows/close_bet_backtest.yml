@@ -1,0 +1,37 @@
+name: Close Bet Backtest
+
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "검증 거래일 수 (기본 120일 ≈ 약 6개월)"
+        required: false
+        default: "120"
+        type: string
+      max_stocks:
+        description: "대상 종목 수 (시총 1~4조 상위 N개, 기본 100)"
+        required: false
+        default: "100"
+        type: string
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install requests
+
+      - name: Run close bet backtest
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python close_bet_backtest.py --days "${{ inputs.days }}" --max-stocks "${{ inputs.max_stocks }}" --max-picks 2
