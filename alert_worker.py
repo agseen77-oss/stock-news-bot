@@ -2078,12 +2078,40 @@ def _fmt_open_to_now_row(name, px, open_px, day_pct=None, extra=None):
         line = f"• ➖ <b>{_esc(name)}</b> 시세 조회 실패"
         sort_val = -9999.0
     if extra:
-        line += f" | {extra}"
+        line += f"\n   └ {extra}"
     return sort_val, line
 
 
+def _check_intraday_price_alert(label, name, px, target=None, stop=None, entry_px=None):
+    """장중 목표가/손절가 도달 및 근접 알림 한 줄 반환 (해당 없으면 None)."""
+    if not px or px <= 0:
+        return None
+    t_val = float(target) if target else 0.0
+    s_val = float(stop) if stop else 0.0
+    e_val = float(entry_px) if entry_px else 0.0
+
+    def _ent_str():
+        if e_val > 0:
+            return f" (추천대비 {(px / e_val - 1) * 100.0:+.1f}%)"
+        return ""
+
+    if t_val > 0:
+        if px >= t_val:
+            return f"🎯 [{label}] <b>{_esc(name)}</b> 목표가({int(round(t_val)):,}원) 도달! 현재 {int(round(px)):,}원{_ent_str()} — 절반익절·매도 검토"
+        if px >= t_val * 0.97:
+            gap = (t_val / px - 1) * 100.0
+            return f"🟢 [{label}] <b>{_esc(name)}</b> 목표가 근접({int(round(t_val)):,}원 · +{gap:.1f}% 남음) 현재 {int(round(px)):,}원 — 익절 준비"
+    if s_val > 0:
+        if px <= s_val:
+            return f"⛔ [{label}] <b>{_esc(name)}</b> 손절가({int(round(s_val)):,}원) 이탈! 현재 {int(round(px)):,}원{_ent_str()} — 장중 손절 검토"
+        if px <= s_val * 1.02:
+            gap = (px / s_val - 1) * 100.0
+            return f"⚠️ [{label}] <b>{_esc(name)}</b> 손절가 근접({int(round(s_val)):,}원 · +{gap:.1f}% 위) 현재 {int(round(px)):,}원 — 대응 준비"
+    return None
+
+
 def run_intraday():
-    """시간대별 장중 전체 브리핑(지수·계좌·보유/추천주 시가→현재·주요뉴스) + 악재·목표가·상승장 매수 초입 알림."""
+    """시간대별 장중 전체 브리핑(매도/손절 긴급체크·지수·계좌·보유/추천주 시가→현재·주요뉴스) + 악재·상승장 매수 초입 알림."""
     now = now_kst()
     holdings = load_holdings()
     kis_ctx = get_kis_token()
@@ -2092,6 +2120,7 @@ def run_intraday():
     kp_px, kp_pct = fetch_kr_index_quote("^KS11")
     kq_px, kq_pct = fetch_kr_index_quote("^KQ11")
 
+    trade_alerts = []
     hits = []
     if mnews.get("block"):
         hits.append(f"🚨 시황 충격 뉴스: {_esc(mnews['high_hits'][0]['title'][:45])}")
@@ -2139,13 +2168,11 @@ def run_intraday():
         sort_val, row_txt = _fmt_open_to_now_row(h["name"], px, op, dp)
         hold_rows.append((sort_val, row_txt))
 
-        if px and (h.get("stop") or h.get("target")):
-            if h.get("target") and px >= h["target"]:
-                hits.append(f"🎯 <b>{_esc(h['name'])}</b> 목표가({int(round(h['target'])):,}원) 도달! 현재 {int(round(px)):,}원 — 절반익절·매도검토")
-            elif h.get("stop") and px <= h["stop"]:
-                hits.append(f"⛔ <b>{_esc(h['name'])}</b> 손절가({int(round(h['stop'])):,}원) 이탈! 현재 {int(round(px)):,}원 — 매도 검토")
+        alert_line = _check_intraday_price_alert("보유", h["name"], px, target=h.get("target"), stop=h.get("stop"))
+        if alert_line:
+            trade_alerts.append(alert_line)
 
-    # 진행중인 추천주(OPEN) 시가 → 현재가 현황
+    # 진행중인 추천주(OPEN) 시가 → 현재가 현황 및 장중 손절/목표가 알림
     rec_rows = []
     rec_up = rec_dn = rec_eq = 0
     seen_rec = set()
@@ -2195,6 +2222,10 @@ def run_intraday():
         sort_val, row_txt = _fmt_open_to_now_row(name, px, op, dp, extra=extra)
         rec_rows.append((sort_val, row_txt))
 
+        alert_line = _check_intraday_price_alert("추천주", name, px, target=r.get("target"), stop=r.get("stop"), entry_px=entry_px)
+        if alert_line:
+            trade_alerts.append(alert_line)
+
     intra_pick = None
     if k_val == 1 and not mnews.get("block"):
         ready_hits, _, _, _ = scan_breakout_candidates(kis_ctx, max_loss=MAX_LOSS_PER_TRADE)
@@ -2229,6 +2260,13 @@ def run_intraday():
         f"• 주요 뉴스: {news_line}",
     ]
 
+    if trade_alerts:
+        brief_lines.extend([
+            "",
+            "🚨 <b>매도·손절 타이밍 체크</b>",
+            *trade_alerts,
+        ])
+
     if hold_rows:
         hold_rows.sort(key=lambda x: x[0], reverse=True)
         eq_txt = f" · ➖보합 {hold_eq}" if hold_eq else ""
@@ -2253,7 +2291,7 @@ def run_intraday():
 
     if hits:
         brief_lines.extend(["", *hits])
-    else:
+    elif not trade_alerts:
         brief_lines.extend(["", "• 상태: 특이사항 없음"])
 
     send_telegram("\n".join(brief_lines), parse_mode="HTML")
