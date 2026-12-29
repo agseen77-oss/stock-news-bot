@@ -316,48 +316,38 @@ def _build_rec_scoreboard_text(records, today_iso=None):
     open_pnl_krw = sum(_rec_size_and_pnl(r)[2] for r in records if r.get("status") == "OPEN")
     total_pnl_krw = realized_pnl_krw + open_pnl_krw
 
-    # 최근 15건까지 순번 유지하며 표시 (전체가 20건이면 6번~20번 표시)
-    show_start = max(0, total_n - 15)
-    for idx in range(show_start, total_n):
-        r = records[idx]
-        no = idx + 1
-        d_short = str(r.get("date") or "")[5:]
-        m_tag = "[매수]" if r.get("mode") == "buy" else "[관찰]"
-        st = r.get("status")
-        ret = float(r.get("last_ret_pct") or 0.0)
-        entry = int(round(float(r.get("entry_price") or 0)))
-        tgt = int(round(float(r.get("target") or 0)))
-        stp = int(round(float(r.get("stop") or 0)))
-        qty, amt, pnl = _rec_size_and_pnl(r)
-        amt_txt = f"약 {amt // 10000:,}만" if amt >= 10000 else f"{amt:,}원"
+    # 진행중(OPEN) 종목만 목록에 표시 (수익/손절/만료 종료 종목은 목록에서 빼고 하단 누적 통계에만 반영)
+    open_recs = [r for r in records if r.get("status") == "OPEN"]
+    done_recs_n = total_n - len(open_recs)
+    if done_recs_n > 0:
+        lines.append(f"<i>진행중 {len(open_recs)}건 표시 · 종료 {done_recs_n}건은 하단 누적 통계에 반영</i>")
 
-        if st == "WIN":
-            pk = r.get("peak_ret_pct")
-            pk_txt = f" · 고점 {float(pk):+.1f}%" if (pk is not None and float(pk) > ret + 0.3) else ""
-            st_txt = f"🎯수익 ({ret:+.1f}%{pk_txt})"
-        elif st == "LOSS":
-            reason = r.get("exit_reason") or "손절이탈"
-            st_txt = f"⛔{_esc(reason)} ({ret:+.1f}%)"
-        elif st == "EXPIRED":
-            st_txt = f"⏱만료 ({ret:+.1f}%)"
-        else:
+    if not open_recs:
+        lines.append("• 현재 진행 중인 추천주가 없습니다.")
+    else:
+        for no, r in enumerate(open_recs, start=1):
+            d_short = str(r.get("date") or "")[5:]
+            m_tag = "[매수]" if r.get("mode") == "buy" else "[관찰]"
+            ret = float(r.get("last_ret_pct") or 0.0)
+            entry = int(round(float(r.get("entry_price") or 0)))
+            tgt = int(round(float(r.get("target") or 0)))
+            stp = int(round(float(r.get("stop") or 0)))
+            qty, amt, pnl = _rec_size_and_pnl(r)
+            amt_txt = f"약 {amt // 10000:,}만" if amt >= 10000 else f"{amt:,}원"
             st_txt = f"⏳진행중 ({ret:+.1f}%)"
 
-        if pnl > 0:
-            p_dot, p_lbl = "🔴", "수익"
-        elif pnl < 0:
-            p_dot, p_lbl = "🔵", "손실"
-        else:
-            p_dot, p_lbl = "⚪", "보합"
+            if pnl > 0:
+                p_dot, p_lbl = "🔴", "수익"
+            elif pnl < 0:
+                p_dot, p_lbl = "🔵", "손실"
+            else:
+                p_dot, p_lbl = "⚪", "보합"
 
-        lines.append(
-            f"<b>{no}.</b> {p_dot} {d_short} {m_tag} <b>{_esc(r.get('name', '-'))}</b> — {st_txt}\n"
-            f"   매수 {entry:,} | 목표 {tgt:,} | 손절 {stp:,}\n"
-            f"   추천 {qty:,}주({amt_txt}) | {p_lbl} <b>{pnl:+,}원</b>"
-        )
-
-    if show_start > 0:
-        lines.insert(2, f"<i>(이전 {show_start}건 생략 · 최근 15건 표시)</i>")
+            lines.append(
+                f"<b>{no}.</b> {p_dot} {d_short} {m_tag} <b>{_esc(r.get('name', '-'))}</b> — {st_txt}\n"
+                f"   매수 {entry:,} | 목표 {tgt:,} | 손절 {stp:,}\n"
+                f"   추천 {qty:,}주({amt_txt}) | {p_lbl} <b>{pnl:+,}원</b>"
+            )
 
     wins = sum(1 for r in records if r.get("status") == "WIN")
     losses = sum(1 for r in records if r.get("status") == "LOSS")
