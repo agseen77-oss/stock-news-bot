@@ -966,10 +966,11 @@ def count_hold_trading_days(bars, buy_date_str, ref_date=None):
 
 def fetch_stock_snapshot(code, kis_ctx=None, buy_date=None):
     code = str(code).zfill(6)
-    px, day_pct, ma20, ma60, ma20_gap_pct, above_ma20, above_ma60 = None, None, None, None, None, None, None
+    px, open_px, day_pct, ma20, ma60, ma20_gap_pct, above_ma20, above_ma60 = None, None, None, None, None, None, None, None
     bars = fetch_daily_bars(code, count=80)
     if bars:
         px = bars[-1]["close"]
+        open_px = bars[-1].get("open")
         if len(bars) >= 2 and bars[-2]["close"] > 0:
             day_pct = (px / bars[-2]["close"] - 1) * 100
         if len(bars) >= 20:
@@ -996,7 +997,10 @@ def fetch_stock_snapshot(code, kis_ctx=None, buy_date=None):
             if r.status_code == 200:
                 out = r.json().get("output", {})
                 kpx = _to_num(out.get("stck_prpr"))
+                kop = _to_num(out.get("stck_oprc"))
                 kpct = _to_num(out.get("prdy_ctrt"))
+                if kop and kop > 0:
+                    open_px = kop
                 if kpx and kpx > 0:
                     px = kpx
                     if ma20 and ma20 > 0:
@@ -1025,6 +1029,7 @@ def fetch_stock_snapshot(code, kis_ctx=None, buy_date=None):
     hold_td, hold_cal = count_hold_trading_days(bars, buy_date)
     return {
         "price": px,
+        "open": open_px,
         "day_pct": day_pct,
         "ma20": ma20,
         "ma60": ma60,
@@ -2053,8 +2058,32 @@ def run_daily():
             send_telegram(sec_report, parse_mode="HTML")
 
 
+def _fmt_open_to_now_row(name, px, open_px, day_pct=None, extra=None):
+    """당일 시가 → 현재가 변화(원·%)를 한눈에 보여주는 장중 한 줄 생성."""
+    if px and open_px and open_px > 0:
+        diff = int(round(px - open_px))
+        pct = (px / open_px - 1) * 100.0
+        icon = "🔺" if diff > 0 else ("🔹" if diff < 0 else "➖")
+        line = f"• {icon} <b>{_esc(name)}</b> {int(round(open_px)):,} → {int(round(px)):,} ({diff:+,}원 · {pct:+.1f}%)"
+        sort_val = pct
+    elif px:
+        if day_pct is not None:
+            icon = "🔺" if day_pct > 0 else ("🔹" if day_pct < 0 else "➖")
+            line = f"• {icon} <b>{_esc(name)}</b> {int(round(px)):,}원 (전일대비 {day_pct:+.1f}%)"
+            sort_val = day_pct
+        else:
+            line = f"• ➖ <b>{_esc(name)}</b> {int(round(px)):,}원"
+            sort_val = -9999.0
+    else:
+        line = f"• ➖ <b>{_esc(name)}</b> 시세 조회 실패"
+        sort_val = -9999.0
+    if extra:
+        line += f" | {extra}"
+    return sort_val, line
+
+
 def run_intraday():
-    """시간대별 장중 간단 브리핑(지수·계좌·보유변동·주요뉴스) + 악재·목표가·상승장 매수 초입 알림."""
+    """시간대별 장중 전체 브리핑(지수·계좌·보유/추천주 시가→현재·주요뉴스) + 악재·목표가·상승장 매수 초입 알림."""
     now = now_kst()
     holdings = load_holdings()
     kis_ctx = get_kis_token()
@@ -2069,13 +2098,19 @@ def run_intraday():
 
     total_eval = 0
     total_day_pnl = 0
-    movers = []
+    snap_cache = {}
+    hold_rows = []
+    hold_up = hold_dn = hold_eq = 0
+
     for h in holdings:
-        sn = fetch_stock_news_risk(h["code"])
+        code = str(h.get("code") or "").zfill(6)
+        sn = fetch_stock_news_risk(code)
         if sn.get("block"):
             hits.append(f"⛔ <b>{_esc(h['name'])}</b> 큰 악재({_esc(sn['critical_hits'][0]['keywords'][0])}): {_esc(sn['critical_hits'][0]['title'][:40])}")
-        snap = fetch_stock_snapshot(h["code"], kis_ctx, buy_date=h.get("buy_date"))
+        snap = fetch_stock_snapshot(code, kis_ctx, buy_date=h.get("buy_date"))
+        snap_cache[code] = snap
         px = snap.get("price")
+        op = snap.get("open")
         dp = snap.get("day_pct")
         qty = int(h.get("qty") or 0)
         if px and qty > 0:
@@ -2084,13 +2119,81 @@ def run_intraday():
             if dp is not None and (1 + dp / 100) > 0:
                 prev_eval = eval_amt / (1 + dp / 100)
                 total_day_pnl += int(round(eval_amt - prev_eval))
-        if dp is not None:
-            movers.append((dp, h["name"]))
+
+        if px and op and op > 0:
+            d = int(round(px - op))
+            if d > 0:
+                hold_up += 1
+            elif d < 0:
+                hold_dn += 1
+            else:
+                hold_eq += 1
+        elif dp is not None:
+            if dp > 0:
+                hold_up += 1
+            elif dp < 0:
+                hold_dn += 1
+            else:
+                hold_eq += 1
+
+        sort_val, row_txt = _fmt_open_to_now_row(h["name"], px, op, dp)
+        hold_rows.append((sort_val, row_txt))
+
         if px and (h.get("stop") or h.get("target")):
             if h.get("target") and px >= h["target"]:
                 hits.append(f"🎯 <b>{_esc(h['name'])}</b> 목표가({int(round(h['target'])):,}원) 도달! 현재 {int(round(px)):,}원 — 절반익절·매도검토")
             elif h.get("stop") and px <= h["stop"]:
                 hits.append(f"⛔ <b>{_esc(h['name'])}</b> 손절가({int(round(h['stop'])):,}원) 이탈! 현재 {int(round(px)):,}원 — 매도 검토")
+
+    # 진행중인 추천주(OPEN) 시가 → 현재가 현황
+    rec_rows = []
+    rec_up = rec_dn = rec_eq = 0
+    seen_rec = set()
+    try:
+        rec_log = load_rec_log()
+    except Exception:
+        rec_log = []
+
+    for r in rec_log:
+        if r.get("status") != "OPEN":
+            continue
+        code = str(r.get("code") or "").zfill(6)
+        if not code or code in seen_rec:
+            continue
+        seen_rec.add(code)
+        name = r.get("name") or code
+        snap = snap_cache.get(code)
+        if snap is None:
+            snap = fetch_stock_snapshot(code, kis_ctx)
+            snap_cache[code] = snap
+        px = snap.get("price")
+        op = snap.get("open")
+        dp = snap.get("day_pct")
+
+        if px and op and op > 0:
+            d = int(round(px - op))
+            if d > 0:
+                rec_up += 1
+            elif d < 0:
+                rec_dn += 1
+            else:
+                rec_eq += 1
+        elif dp is not None:
+            if dp > 0:
+                rec_up += 1
+            elif dp < 0:
+                rec_dn += 1
+            else:
+                rec_eq += 1
+
+        extra = None
+        entry_px = float(r.get("entry_price") or 0)
+        if px and entry_px > 0:
+            ent_pct = (px / entry_px - 1) * 100.0
+            extra = f"추천대비 {ent_pct:+.1f}%"
+
+        sort_val, row_txt = _fmt_open_to_now_row(name, px, op, dp, extra=extra)
+        rec_rows.append((sort_val, row_txt))
 
     intra_pick = None
     if k_val == 1 and not mnews.get("block"):
@@ -2104,30 +2207,54 @@ def run_intraday():
             if brief_txt:
                 hits.extend(["", brief_txt])
 
-    kp_txt = f"{kp_px:,.0f}({kp_pct:+.1f}%)" if (kp_px and kp_pct is not None) else "-"
-    kq_txt = f"{kq_px:,.0f}({kq_pct:+.1f}%)" if (kq_px and kq_pct is not None) else "-"
-    mover_txt = "-"
-    if movers:
-        movers.sort(key=lambda x: x[0], reverse=True)
-        best_dp, best_nm = movers[0]
-        worst_dp, worst_nm = movers[-1]
-        if best_nm != worst_nm:
-            mover_txt = f"{_esc(best_nm)} {best_dp:+.1f}% / {_esc(worst_nm)} {worst_dp:+.1f}%"
-        else:
-            mover_txt = f"{_esc(best_nm)} {best_dp:+.1f}%"
+    if kp_px and kp_pct is not None:
+        kp_icon = "🔺" if kp_pct > 0 else ("🔹" if kp_pct < 0 else "➖")
+        kp_txt = f"{kp_icon}{kp_px:,.0f}({kp_pct:+.1f}%)"
+    else:
+        kp_txt = "-"
 
-    news_line = _esc(mnews["titles"][0][:38]) if mnews.get("titles") else "특이사항 없음"
+    if kq_px and kq_pct is not None:
+        kq_icon = "🔺" if kq_pct > 0 else ("🔹" if kq_pct < 0 else "➖")
+        kq_txt = f"{kq_icon}{kq_px:,.0f}({kq_pct:+.1f}%)"
+    else:
+        kq_txt = "-"
+
+    day_dot = "🔴" if total_day_pnl > 0 else ("🔵" if total_day_pnl < 0 else "⚪")
+    news_line = _esc(mnews["titles"][0][:45]) if mnews.get("titles") else "특이사항 없음"
+
     brief_lines = [
         f"<b>[스탁콤파스 {now.strftime('%H:%M')} 장중 브리핑]</b>",
         f"• 지수: 코스피 {kp_txt} / 코스닥 {kq_txt}",
-        f"• 계좌: {total_eval:,}원 (오늘 {total_day_pnl:+,}원)",
-        f"• 보유 변동: {mover_txt}",
+        f"• 계좌: {total_eval:,}원 ({day_dot} 오늘 {total_day_pnl:+,}원)",
         f"• 주요 뉴스: {news_line}",
     ]
+
+    if hold_rows:
+        hold_rows.sort(key=lambda x: x[0], reverse=True)
+        eq_txt = f" · ➖보합 {hold_eq}" if hold_eq else ""
+        brief_lines.extend([
+            "",
+            f"📌 <b>보유 {len(hold_rows)}종목 (시가 → 현재)</b>",
+            f"• 시가대비: 🔺상승 {hold_up} · 🔹하락 {hold_dn}{eq_txt}",
+            *[line for _, line in hold_rows],
+        ])
+
+    if rec_rows:
+        rec_rows.sort(key=lambda x: x[0], reverse=True)
+        eq_txt = f" · ➖보합 {rec_eq}" if rec_eq else ""
+        brief_lines.extend([
+            "",
+            f"⭐ <b>추천주 진행중 {len(rec_rows)}종목 (시가 → 현재)</b>",
+            f"• 시가대비: 🔺상승 {rec_up} · 🔹하락 {rec_dn}{eq_txt}",
+            *[line for _, line in rec_rows],
+        ])
+    else:
+        brief_lines.extend(["", "⭐ <b>추천주 진행중</b>", "• 현재 진행 중인 추천주가 없습니다."])
+
     if hits:
         brief_lines.extend(["", *hits])
     else:
-        brief_lines.append("• 상태: 특이사항 없음")
+        brief_lines.extend(["", "• 상태: 특이사항 없음"])
 
     send_telegram("\n".join(brief_lines), parse_mode="HTML")
     if intra_pick:
