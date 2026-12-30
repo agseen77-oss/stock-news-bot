@@ -1576,11 +1576,20 @@ def _format_candidate_block(x, prefix="•"):
     if x.get("near_high"):
         momentum_tags.append("🏔신고가권")
     mom_str = (" · " + " · ".join(momentum_tags)) if momentum_tags else ""
+    q_tot = max(1, int(x.get("qty") or 1))
+    q1 = max(1, (q_tot + 1) // 2)
+    q2 = max(0, q_tot - q1)
+    if q2 > 0:
+        split_buy = f"  분할매수: 1차 {q1}주(50%) → 지지·상승 시 2차 {q2}주(50%)"
+    else:
+        split_buy = f"  분할매수: 1주 단위라 1회({q1}주) 진입"
     return (
         f"{prefix} <b>{_esc(x['name'])}</b>({x['code']}) {int(round(x['price'])):,}원 [{_esc(x['status_txt'])}]\n"
         f"  {fund_tag} · {ftag}{mom_str} | 추천 매수가 {int(round(x['pref_low'])):,}~{int(round(x['pref_high'])):,}원\n"
         f"  손절가 {int(round(x['stop'])):,}원 (깨면 매도) / 목표가 {int(round(x['target2r'])):,}원\n"
-        f"  권장 {x['qty']}주 (약 {x['est_amt'] // 10000:,}만원 · 손절시 -{x['est_loss']:,}원)"
+        f"  권장 {q_tot}주 (약 {x['est_amt'] // 10000:,}만원 · 손절시 -{x['est_loss']:,}원)\n"
+        f"{split_buy}\n"
+        f"  분할매도: 목표가 도달 시 50% 익절 → 잔여분 본전 보호(20일선 유지)"
     )
 
 
@@ -2218,7 +2227,9 @@ def _check_intraday_price_alert(label, name, px, target=None, stop=None, entry_p
 
     if t_val > 0:
         if px >= t_val:
-            return f"🎯 [{label}] <b>{_esc(name)}</b> 목표가({int(round(t_val)):,}원) 도달! 현재 {int(round(px)):,}원{_ent_str()} — 절반익절·매도 검토"
+            if e_val > 0:
+                return f"🎯 [{label}] <b>{_esc(name)}</b> 목표가({int(round(t_val)):,}원) 도달! 현재 {int(round(px)):,}원{_ent_str()} — 1차 50% 익절 · 잔여분 본전({int(round(e_val)):,}원) 보호"
+            return f"🎯 [{label}] <b>{_esc(name)}</b> 목표가({int(round(t_val)):,}원) 도달! 현재 {int(round(px)):,}원{_ent_str()} — 1차 50% 익절 · 잔여분 본전 보호"
         if px >= t_val * 0.97:
             gap = (t_val / px - 1) * 100.0
             return f"🟢 [{label}] <b>{_esc(name)}</b> 목표가 근접({int(round(t_val)):,}원 · +{gap:.1f}% 남음) 현재 {int(round(px)):,}원 — 익절 준비"
