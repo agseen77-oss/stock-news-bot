@@ -1,27 +1,27 @@
-"""종가베팅 조건 과거 검증(백테스트) 스크립트 - GitHub Actions 1회 실행용.
+"""종가베팅 2차 정밀 타임머신 검증(백테스트) - GitHub Actions 1회 실행용.
 
-alert_worker.py의 종가베팅 조건:
-- 현재 시가총액 1조 ~ 4조 원 (KOSPI/KOSDAQ, ETF/우선주/스팩/리츠 제외)
-- 당일 상승률 +1.0% ~ +5.0%
-- 당일 양봉 (종가 > 시가)
-- 거래량 비율 >= 1.0 (전일 거래량 대비)
-- 3일 이동평균선 상승 (ma3_now > ma3_prev)
-- 점수(거래량비 + 5일골든크로스/5일>20일 + 고점근접 + 3~5% 구간) 상위 최대 2종목/일
-
-다음 거래일(D+1) 결과:
-- 시초가 갭 / 장중 최고가 / 종가 수익률
-- 장중 최고가 >= +2.0% 이면 적중(WIN)
-- 비용(왕복 수수료+거래세 약 0.20%) 차감 후 단순 종가 청산 및 +2% 익절 시뮬레이션 비교
+1차 검증에서 발견한 핵심 단서 반영:
+- 고점근접 조건 제거 (1차 적중률 43.8%로 오히려 하락)
+- 필수 조건:
+  1) 현재 시가총액 1조 ~ 4조 원 (KOSPI/KOSDAQ, ETF/우선주/스팩/리츠 제외)
+  2) 당일 상승률 +3.0% ~ +5.0% (1차 유일하게 세전 종가 +0.09% 플러스 구간)
+  3) 당일 양봉 (종가 > 시가)
+  4) 거래량 비율 >= 1.0 (전일 거래량 대비)
+  5) 3일선 상승 (ma3_now > ma3_prev)
+  6) 5일선 골든크로스 (ma5 >= ma20 돌파, 전일 ma5 < ma20)
+- 추가 비교:
+  - 전체 시장 vs 코스피 상승장(KOSPI >= MA20) 필터 적용 시 성과
+  - D+1(다음 날)뿐 아니라 D+3, D+5 보유 시 평균 수익률(비용 0.20% 차감 후)
 """
 
 import argparse
 import os
+import re
+import xml.etree.ElementTree as ET
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
 
 import requests
 
-KST = timezone(timedelta(hours=9))
 HEADERS = {"User-Agent": "Mozilla/5.0"}
 HIT_PCT = 2.0
 FEE_PCT = 0.20  # 국내 왕복 수수료+거래세 근사치
@@ -35,7 +35,6 @@ _ETF_EXCLUDE_KW = (
 
 
 def _to_num(s, default=None):
-    import re
     t = re.sub(r"[^0-9+\-.]", "", str(s or ""))
     try:
         return float(t) if t not in ("", "+", "-", ".") else default
@@ -59,11 +58,10 @@ def send_telegram(text, parse_mode="HTML"):
         print(f"[tg err] {e}")
 
 
-def fetch_universe(max_stocks=100):
-    """현재 시총 1조~4조 원 KOSPI/KOSDAQ 종목 목록 조회."""
+def fetch_universe(max_stocks=180):
     pool = []
     seen = set()
-    for mkt, max_p in (("KOSPI", 3), ("KOSDAQ", 2)):
+    for mkt, max_p in (("KOSPI", 4), ("KOSDAQ", 3)):
         for page in range(1, max_p + 1):
             try:
                 r = requests.get(
@@ -89,10 +87,8 @@ def fetch_universe(max_stocks=100):
     return pool[:max_stocks]
 
 
-def fetch_daily_bars_naver(code, count=280):
-    """네이버 fchart 일봉 조회 (최근 약 1년치)."""
-    import xml.etree.ElementTree as ET
-    url = f"https://fchart.stock.naver.com/sise.nhn?symbol={code}&timeframe=day&count={count}&requestType=0"
+def fetch_daily_bars_naver(symbol, count=280):
+    url = f"https://fchart.stock.naver.com/sise.nhn?symbol={symbol}&timeframe=day&count={count}&requestType=0"
     try:
         r = requests.get(url, headers=HEADERS, timeout=8)
         if r.status_code != 200:
@@ -100,14 +96,10 @@ def fetch_daily_bars_naver(code, count=280):
         root = ET.fromstring(r.content.decode("euc-kr", "ignore"))
         bars = []
         for it in root.findall(".//item"):
-            raw = it.attrib.get("data", "")
-            parts = raw.split("|")
-            if len(parts) < 6:
+            parts = it.attrib.get("data", "").split("|")
+            if len(parts) < 6 or len(parts[0]) != 8:
                 continue
-            d_raw = parts[0]
-            if len(d_raw) != 8:
-                continue
-            dt = f"{d_raw[:4]}-{d_raw[4:6]}-{d_raw[6:8]}"
+            dt = f"{parts[0][:4]}-{parts[0][4:6]}-{parts[0][6:8]}"
             op, hi, lo, cl, vol = (_to_num(parts[i], 0) for i in range(1, 6))
             if op > 0 and hi > 0 and cl > 0:
                 bars.append({"date": dt, "open": op, "high": hi, "low": lo, "close": cl, "volume": vol or 0})
@@ -116,30 +108,70 @@ def fetch_daily_bars_naver(code, count=280):
         return []
 
 
-def run_backtest(days=120, max_stocks=100, max_picks_per_day=2):
-    universe = fetch_universe(max_stocks=max_stocks)
-    print(f"Loaded universe: {len(universe)} stocks (cap 1~4T KRW)")
+def fetch_kospi_bull_map(count=300):
+    """날짜별 코스피 20일선 위(상승장) 여부 반환."""
+    bars = fetch_daily_bars_naver("KOSPI", count=count)
+    bull = {}
+    for i in range(19, len(bars)):
+        ma20 = sum(b["close"] for b in bars[i - 19:i + 1]) / 20.0
+        bull[bars[i]["date"]] = bars[i]["close"] >= ma20
+    return bull
 
-    # 날짜별 후보 수집
-    by_date = defaultdict(list)
+
+def _summarize(label, trades):
+    if not trades:
+        return f"• <b>{label}</b>: 조건 일치 0건"
+    n = len(trades)
+    w2 = sum(1 for t in trades if t["d1_high"] >= HIT_PCT)
+    avg_o = sum(t["d1_open"] for t in trades) / n
+    avg_h = sum(t["d1_high"] for t in trades) / n
+    avg_c = sum(t["d1_close"] for t in trades) / n
+    tp_net = sum(((HIT_PCT - FEE_PCT) if t["d1_high"] >= HIT_PCT else (t["d1_close"] - FEE_PCT)) for t in trades) / n
+
+    d3_vals = [t["d3_close"] for t in trades if t["d3_close"] is not None]
+    d5_vals = [t["d5_close"] for t in trades if t["d5_close"] is not None]
+    d3_txt = f"{sum(d3_vals) / len(d3_vals) - FEE_PCT:+.2f}%" if d3_vals else "-"
+    d5_txt = f"{sum(d5_vals) / len(d5_vals) - FEE_PCT:+.2f}%" if d5_vals else "-"
+
+    return (
+        f"• <b>{label} ({n}건)</b>\n"
+        f"  ├ D+1 최고 +2% 적중: <b>{w2 / n * 100:.1f}%</b> ({w2}/{n})\n"
+        f"  ├ D+1 평균: 시초 {avg_o:+.2f}% / 최고 {avg_h:+.2f}% / 종가 {avg_c:+.2f}%\n"
+        f"  ├ 비용({FEE_PCT:.2f}%) 후 D+1: +2%익절 <b>{tp_net:+.2f}%</b> · 종가 <b>{avg_c - FEE_PCT:+.2f}%</b>\n"
+        f"  └ 비용 후 보유비교: D+3 <b>{d3_txt}</b> · D+5 <b>{d5_txt}</b>"
+    )
+
+
+def run_backtest(days=200, max_stocks=180, max_picks_per_day=2):
+    universe = fetch_universe(max_stocks=max_stocks)
+    kospi_bull = fetch_kospi_bull_map(count=days + 60)
+    print(f"Loaded universe: {len(universe)} stocks, kospi dates: {len(kospi_bull)}")
+
+    by_date_all = defaultdict(list)
+    by_date_bull = defaultdict(list)
     used_stocks = 0
+
     for item in universe:
-        bars = fetch_daily_bars_naver(item["code"], count=days + 35)
+        bars = fetch_daily_bars_naver(item["code"], count=days + 40)
         if len(bars) < 30:
             continue
         used_stocks += 1
-        start_i = max(21, len(bars) - days - 1)
+        start_i = max(21, len(bars) - days - 2)
         for i in range(start_i, len(bars) - 1):
             b = bars[i]
             pb = bars[i - 1]
             nb = bars[i + 1]
             if pb["close"] <= 0 or pb["volume"] <= 0 or b["open"] <= 0 or b["high"] <= 0:
                 continue
+
             day_pct = (b["close"] / pb["close"] - 1.0) * 100.0
-            if not (1.0 <= day_pct <= 5.0):
+            # 필수 2: +3.0% ~ +5.0%
+            if not (3.0 <= day_pct <= 5.0):
                 continue
+            # 필수 3: 양봉 (종가 > 시가)
             if b["close"] <= b["open"]:
                 continue
+            # 필수 4: 거래량 비율 >= 1.0
             vol_ratio = b["volume"] / pb["volume"]
             if vol_ratio < 1.0:
                 continue
@@ -147,131 +179,64 @@ def run_backtest(days=120, max_stocks=100, max_picks_per_day=2):
             closes = [bars[j]["close"] for j in range(i - 20, i + 1)]
             ma3_now = sum(closes[-3:]) / 3.0
             ma3_prev = sum(closes[-4:-1]) / 3.0
+            # 필수 5: 3일선 상승
             if ma3_now <= ma3_prev:
                 continue
+
             ma5_now = sum(closes[-5:]) / 5.0
             ma5_prev = sum(closes[-6:-1]) / 5.0
             ma20_now = sum(closes[-20:]) / 20.0
             ma20_prev = sum(closes[-21:-1]) / 20.0
+            # 필수 6: 5일선 골든크로스 (전일 ma5 < ma20 → 당일 ma5 >= ma20)
+            if not (ma5_now >= ma20_now and ma5_prev < ma20_prev):
+                continue
 
-            golden_cross = (ma5_now >= ma20_now and ma5_prev < ma20_prev)
-            above_ma20 = ma5_now >= ma20_now
-            near_high = (b["close"] / b["high"]) >= 0.98
-
-            score = min(vol_ratio, 4.0)
-            if golden_cross:
-                score += 3.0
-            elif above_ma20:
-                score += 1.2
-            if near_high:
-                score += 1.5
-            if 3.0 <= day_pct <= 5.0:
-                score += 1.0
-
-            o_ret = (nb["open"] / b["close"] - 1.0) * 100.0
-            h_ret = (nb["high"] / b["close"] - 1.0) * 100.0
-            c_ret = (nb["close"] / b["close"] - 1.0) * 100.0
-            by_date[b["date"]].append({
+            rec = {
                 "date": b["date"],
                 "name": item["name"],
                 "code": item["code"],
-                "score": score,
-                "golden_cross": golden_cross,
-                "near_high": near_high,
-                "d_pct": day_pct,
-                "d1_open": o_ret,
-                "d1_high": h_ret,
-                "d1_close": c_ret,
-            })
+                "score": vol_ratio,
+                "d1_open": (nb["open"] / b["close"] - 1.0) * 100.0,
+                "d1_high": (nb["high"] / b["close"] - 1.0) * 100.0,
+                "d1_close": (nb["close"] / b["close"] - 1.0) * 100.0,
+                "d3_close": (bars[i + 3]["close"] / b["close"] - 1.0) * 100.0 if i + 3 < len(bars) else None,
+                "d5_close": (bars[i + 5]["close"] / b["close"] - 1.0) * 100.0 if i + 5 < len(bars) else None,
+            }
+            by_date_all[b["date"]].append(rec)
+            if kospi_bull.get(b["date"], False):
+                by_date_bull[b["date"]].append(rec)
 
-    if not by_date:
-        send_telegram("<b>[종가베팅 백테스트]</b>\n조건에 맞는 과거 데이터가 없습니다.", parse_mode="HTML")
-        return
+    def _pick(bucket):
+        out = []
+        for dt in sorted(bucket.keys()):
+            out.extend(sorted(bucket[dt], key=lambda x: x["score"], reverse=True)[:max_picks_per_day])
+        return out
 
-    sorted_dates = sorted(by_date.keys())
-    trades = []
-    for dt in sorted_dates:
-        day_cands = sorted(by_date[dt], key=lambda x: x["score"], reverse=True)
-        trades.extend(day_cands[:max_picks_per_day])
+    trades_all = _pick(by_date_all)
+    trades_bull = _pick(by_date_bull)
 
-    n = len(trades)
-    wins_2 = sum(1 for t in trades if t["d1_high"] >= HIT_PCT)
-    wins_open = sum(1 for t in trades if t["d1_open"] > 0)
-    wins_close = sum(1 for t in trades if t["d1_close"] > 0)
-
-    avg_o = sum(t["d1_open"] for t in trades) / n
-    avg_h = sum(t["d1_high"] for t in trades) / n
-    avg_c = sum(t["d1_close"] for t in trades) / n
-
-    # 단순 시뮬: +2% 도달 시 +2% 익절(수수료 차감), 미도달 시 다음 날 종가 청산(수수료 차감)
-    tp_rets = [(HIT_PCT - FEE_PCT) if t["d1_high"] >= HIT_PCT else (t["d1_close"] - FEE_PCT) for t in trades]
-    avg_tp = sum(tp_rets) / n
-    avg_open_net = avg_o - FEE_PCT
-    avg_close_net = avg_c - FEE_PCT
-
-    gc_trades = [t for t in trades if t["golden_cross"]]
-    gc_line = ""
-    if gc_trades:
-        gc_w = sum(1 for t in gc_trades if t["d1_high"] >= HIT_PCT)
-        gc_c = sum(t["d1_close"] for t in gc_trades) / len(gc_trades)
-        gc_line = f"• 5일 골든크로스만({len(gc_trades)}건): +2% 적중 <b>{gc_w / len(gc_trades) * 100:.1f}%</b> / 종가 {gc_c:+.2f}%"
-
-    nh_trades = [t for t in trades if t["near_high"]]
-    nh_line = ""
-    if nh_trades:
-        nh_w = sum(1 for t in nh_trades if t["d1_high"] >= HIT_PCT)
-        nh_c = sum(t["d1_close"] for t in nh_trades) / len(nh_trades)
-        nh_line = f"• 고점근접만({len(nh_trades)}건): +2% 적중 <b>{nh_w / len(nh_trades) * 100:.1f}%</b> / 종가 {nh_c:+.2f}%"
-
-    # 상승률 구간 비교 (1~3% vs 3~5%)
-    r13 = [t for t in trades if 1.0 <= t["d_pct"] < 3.0]
-    r35 = [t for t in trades if 3.0 <= t["d_pct"] <= 5.0]
-    band_lines = []
-    if r13:
-        w13 = sum(1 for t in r13 if t["d1_high"] >= HIT_PCT)
-        c13 = sum(t["d1_close"] for t in r13) / len(r13)
-        band_lines.append(f"• +1~3% 구간({len(r13)}건): +2% 적중 <b>{w13 / len(r13) * 100:.1f}%</b> / 종가 {c13:+.2f}%")
-    if r35:
-        w35 = sum(1 for t in r35 if t["d1_high"] >= HIT_PCT)
-        c35 = sum(t["d1_close"] for t in r35) / len(r35)
-        band_lines.append(f"• +3~5% 구간({len(r35)}건): +2% 적중 <b>{w35 / len(r35) * 100:.1f}%</b> / 종가 {c35:+.2f}%")
+    all_dates = sorted(by_date_all.keys())
+    period = f"{all_dates[0]} ~ {all_dates[-1]}" if all_dates else "-"
 
     lines = [
-        f"<b>[스탁콤파스 · 종가베팅 타임머신 검증]</b>",
-        f"• 기간: {sorted_dates[0]} ~ {sorted_dates[-1]} (거래일 {len(sorted_dates)}일)",
-        f"• 대상: 현재 시총 1~4조 {used_stocks}종목 · 일 최대 {max_picks_per_day}종목 (총 <b>{n}건</b>)",
+        "<b>[스탁콤파스 · 종가베팅 2차 정밀 검증]</b>",
+        f"• 기간: {period} (최근 {days}거래일 탐색)",
+        f"• 대상: 시총 1~4조 {used_stocks}종목 · <b>고점근접 제외</b>",
+        "• 필수: <b>5일 골든크로스</b> + <b>+3~5%</b> + 양봉 + 거래량비≥1 + 3일선↑",
         "",
-        "📊 <b>다음 거래일(D+1) 핵심 결과</b>",
-        f"• 최고가 <b>+2% 적중률: {wins_2 / n * 100:.1f}%</b> ({wins_2}/{n}건)",
-        f"• 시초가 상승 확률: {wins_open / n * 100:.1f}% (평균 <b>{avg_o:+.2f}%</b>)",
-        f"• 종가 상승 확률: {wins_close / n * 100:.1f}% (평균 <b>{avg_c:+.2f}%</b>)",
-        f"• 평균 장중 최고가: <b>{avg_h:+.2f}%</b>",
+        _summarize("전체 장세", trades_all),
         "",
-        f"💸 <b>비용 약 {FEE_PCT:.2f}% 차감 후 1건당 평균 기대수익</b>",
-        f"• 다음 날 시초가 매도: <b>{avg_open_net:+.2f}%</b>",
-        f"• +2% 익절(미도달시 종가): <b>{avg_tp:+.2f}%</b>",
-        f"• 다음 날 종가 매도: <b>{avg_close_net:+.2f}%</b>",
+        _summarize("코스피 상승장(20일선↑)만", trades_bull),
+        "",
+        "<i>※ 비용 0.20% 차감 후에도 평균 수익이 0% 이상이면 실전 후보, 마이너스면 폐기 권장.</i>",
     ]
-
-    if gc_line or nh_line or band_lines:
-        lines.extend(["", "🔎 <b>세부 조건별 비교</b>"])
-        if gc_line:
-            lines.append(gc_line)
-        if nh_line:
-            lines.append(nh_line)
-        lines.extend(band_lines)
-
-    lines.extend([
-        "",
-        "<i>※ 현재 시총 기준 과거 조회(생존편향) 및 단순 +2% 익절 가정치로, 참고용입니다.</i>",
-    ])
     send_telegram("\n".join(lines), parse_mode="HTML")
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("--days", type=int, default=120)
-    p.add_argument("--max-stocks", type=int, default=100)
+    p.add_argument("--days", type=int, default=200)
+    p.add_argument("--max-stocks", type=int, default=180)
     p.add_argument("--max-picks", type=int, default=2)
     args = p.parse_args()
     run_backtest(days=args.days, max_stocks=args.max_stocks, max_picks_per_day=args.max_picks)
