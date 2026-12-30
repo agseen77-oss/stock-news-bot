@@ -1675,32 +1675,47 @@ _THEME_PEER_MAP = {
 
 
 def _find_theme_laggards(theme_name, exclude_codes, limit=2):
-    """강세 테마 내 급등 상위에서 제외된 덜 오른·저평가(흑자·저PER 우선) 순환매 관찰 종목 탐색."""
+    """강세 테마 내 최근 5·10거래일 기준으로도 진짜 덜 오른·저평가(흑자·저PER 우선) 종목 탐색."""
     peers = _THEME_PEER_MAP.get(theme_name) or []
     candidates = []
     for code, name in peers:
         if code in exclude_codes:
             continue
         try:
-            snap = fetch_stock_snapshot(code)
-            pct = snap.get("day_pct")
-            px = snap.get("price")
-            if px and pct is not None and -5.0 <= pct <= 6.0:
-                per = None
-                try:
-                    fund = fetch_stock_fundamentals_naver(code) or {}
-                    p_val = fund.get("per")
-                    if p_val and 0 < float(p_val) < 100:
-                        per = float(p_val)
-                except Exception:
-                    pass
-                # 양수 PER(흑자 저평가) 우선 -> 낮은 등락률 순
-                sort_key = (0 if (per is not None and per <= 20) else 1, per if per is not None else 999.0, pct)
-                candidates.append((sort_key, pct, name, int(round(px)), per))
+            bars = fetch_daily_bars(code, count=25)
+            if not bars or len(bars) < 6:
+                continue
+            cl_now = float(bars[-1]["close"] or 0)
+            cl_prev = float(bars[-2]["close"] or 0)
+            cl_5 = float(bars[-6]["close"] or 0)
+            if cl_now <= 0 or cl_prev <= 0 or cl_5 <= 0:
+                continue
+            pct = (cl_now / cl_prev - 1.0) * 100.0
+            ret5d = (cl_now / cl_5 - 1.0) * 100.0
+            ret10d = ((cl_now / float(bars[-11]["close"]) - 1.0) * 100.0) if (len(bars) >= 11 and float(bars[-11]["close"] or 0) > 0) else ret5d
+
+            # 오늘 급등(+3%↑)뿐 아니라 최근 5일(+4%↑)·10일(+8%↑) 이미 오른 종목 제외
+            if not (-5.0 <= pct <= 3.0):
+                continue
+            if ret5d > 4.0 or ret10d > 8.0:
+                continue
+
+            per = None
+            try:
+                fund = fetch_stock_fundamentals_naver(code) or {}
+                p_val = fund.get("per")
+                if p_val and 0 < float(p_val) < 100:
+                    per = float(p_val)
+            except Exception:
+                pass
+
+            # 저PER 흑자(PER <= 20) 우선 -> 최근 5거래일 덜 오른 순 -> 당일 등락률 순
+            sort_key = (0 if (per is not None and per <= 20) else 1, ret5d, pct)
+            candidates.append((sort_key, pct, ret5d, name, int(round(cl_now)), per))
         except Exception:
             continue
     candidates.sort(key=lambda x: x[0])
-    return [(pct, name, px, per) for _sk, pct, name, px, per in candidates[:limit]]
+    return [(pct, ret5d, name, px, per) for _sk, pct, ret5d, name, px, per in candidates[:limit]]
 
 
 def _classify_stock_theme(name, industry="", summary=""):
@@ -1900,8 +1915,8 @@ def build_close_sector_report(now_dt=None):
             lags = _find_theme_laggards(th_name, used_codes, limit=2)
             if lags:
                 parts = [
-                    f"{_esc(n)}({pc:+.1f}%" + (f" · PER {per:.1f}" if per else "") + ")"
-                    for pc, n, _px, per in lags
+                    f"{_esc(n)}(오늘 {pc:+.1f}% · 5일 {r5:+.1f}%" + (f" · PER {per:.1f}" if per else "") + ")"
+                    for pc, r5, n, _px, per in lags
                 ]
                 lag_rows.append(f"  - <b>{_esc(th_name)}</b>: " + ", ".join(parts))
         if lag_rows:
