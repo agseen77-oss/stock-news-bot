@@ -90,38 +90,6 @@
     "peak_ret_pct": 11.29
   },
   {
-    "date": "2026-12-22",
-    "code": "004990",
-    "name": "롯데지주",
-    "mode": "watch",
-    "market_blocked": true,
-    "entry_price": 26900,
-    "pref_low": 25250,
-    "stop": 24450,
-    "target": 26850,
-    "vol_ratio": 2.0,
-    "vol_surge": true,
-    "near_high": false,
-    "foreign_3d": false,
-    "inst_3d": false,
-    "per": null,
-    "status": "WIN",
-    "last_price": 26850.0,
-    "last_ret_pct": -0.19,
-    "qty": 62,
-    "est_amt": 1565500,
-    "daily_ret": {
-      "1": -0.37,
-      "2": 2.42,
-      "3": -1.67,
-      "4": -1.49
-    },
-    "peak_ret_pct": 4.46,
-    "exit_reason": "목표달성",
-    "exit_date": "2026-12-23",
-    "exit_price": 26850.0
-  },
-  {
     "date": "2026-12-23",
     "code": "005440",
     "name": "현대지에프홀딩스",
