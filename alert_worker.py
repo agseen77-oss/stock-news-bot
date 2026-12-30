@@ -374,59 +374,173 @@ def _build_rec_scoreboard_text(records, today_iso=None):
     return "\n".join(lines)
 
 
+def _find_korean_font_path():
+    """Linux/GitHub Actions(fonts-nanum 등) 한글 폰트 경로 탐색."""
+    candidates = [
+        "/usr/share/fonts/truetype/nanum/NanumGothicBold.ttf",
+        "/usr/share/fonts/truetype/nanum/NanumGothic.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/unfonts-core/UnDotum.ttf",
+    ]
+    for p in candidates:
+        if os.path.exists(p):
+            return p
+    return None
+
+
 def render_accuracy_chart(records, out_path="/tmp/accuracy_chart.png"):
-    """누적 성공률(%) 변화 그래프 PNG 생성 (Linux 한글 깨짐 방지용 영문 라벨)."""
+    """종료된 추천주 종목별 손익 막대(빨강=수익/파랑=손실) + 누적 확정 손익선 PNG 생성."""
     try:
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
+        from matplotlib import font_manager
     except ImportError:
         return None
 
-    settled = [r for r in (records or []) if r.get("status") in ("WIN", "LOSS")]
+    settled = [r for r in (records or []) if r.get("status") in ("WIN", "LOSS", "EXPIRED")]
     if not settled:
         return None
 
-    xs, ys, colors = [], [], []
-    w_cnt = 0
-    for i, r in enumerate(settled, start=1):
-        is_win = r.get("status") == "WIN"
-        if is_win:
-            w_cnt += 1
-        xs.append(i)
-        ys.append(w_cnt / i * 100.0)
-        colors.append("#4ade80" if is_win else "#f87171")
+    # 실제 종료일(exit_date) 기준 오름차순 정렬 (없으면 추천일 기준)
+    settled.sort(key=lambda r: (str(r.get("exit_date") or r.get("date") or ""), str(r.get("date") or "")))
 
-    fig, ax = plt.subplots(figsize=(7.6, 3.8), dpi=130)
-    fig.patch.set_facecolor("#0e1117")
-    ax.set_facecolor("#161b22")
-    ax.plot(xs, ys, color="#38bdf8", linewidth=2.0, zorder=2)
-    ax.scatter(xs, ys, c=colors, s=55, zorder=3, edgecolors="#0e1117", linewidth=0.8)
-    ax.axhline(50, color="#6b7280", linestyle="--", linewidth=0.9, alpha=0.8)
+    def _calc_pnl_krw(rec):
+        e = float(rec.get("entry_price") or 0)
+        s = float(rec.get("stop") or 0)
+        q = int(rec.get("qty") or 0)
+        if q <= 0 and e > 0:
+            risk = max(1.0, e - s) if (0 < s < e) else e * 0.05
+            q = max(1, int(MAX_LOSS_PER_TRADE // risk))
+        cur_p = float(rec.get("exit_price") or rec.get("last_price") or 0)
+        if cur_p > 0 and e > 0 and q > 0:
+            return int(round((cur_p - e) * q))
+        amt = int(round(e * q)) if (e > 0 and q > 0) else int(round(rec.get("est_amt") or 0))
+        return int(round(amt * float(rec.get("last_ret_pct") or 0.0) / 100.0))
 
-    for x, y in zip(xs, ys):
-        ax.annotate(f"{y:.2f}%", (x, y), textcoords="offset points", xytext=(0, 8), ha="center", color="#e5e7eb", fontsize=7.5)
+    kr_font = _find_korean_font_path()
+    fp = font_manager.FontProperties(fname=kr_font) if kr_font else None
+    use_kr = fp is not None
+    if use_kr:
+        font_manager.fontManager.addfont(kr_font)
+        plt.rcParams["font.family"] = fp.get_name()
+        plt.rcParams["axes.unicode_minus"] = False
 
-    ax.set_ylim(-5, 112)
+    # 최근 12건까지만 막대로 표시하되 누적 손익은 전체 종료 건 기준
+    all_pnls = [_calc_pnl_krw(r) for r in settled]
+    all_cum = []
+    run = 0
+    for v in all_pnls:
+        run += v
+        all_cum.append(run)
+
+    show_start = max(0, len(settled) - 12)
+    vis_recs = settled[show_start:]
+    vis_pnls_k = [v / 1000.0 for v in all_pnls[show_start:]]
+    vis_cum_k = [v / 1000.0 for v in all_cum[show_start:]]
+
+    labels = []
+    for i, r in enumerate(vis_recs, start=show_start + 1):
+        dt_short = str(r.get("exit_date") or r.get("date") or "")[5:]
+        nm = str(r.get("name") or f"#{i}")
+        if use_kr:
+            nm_disp = nm[:6]
+            labels.append(f"{nm_disp}\n({dt_short})" if dt_short else nm_disp)
+        else:
+            labels.append(f"#{i}\n({dt_short})" if dt_short else f"#{i}")
+
+    wins = sum(1 for r in settled if r.get("status") == "WIN")
+    losses = sum(1 for r in settled if r.get("status") == "LOSS")
+    done = wins + losses
+    opens = sum(1 for r in (records or []) if r.get("status") == "OPEN")
+    win_rate = (wins / done * 100.0) if done > 0 else 0.0
+    total_pnl = all_cum[-1]
+
+    bg, card_bg, grid_c, txt_c, muted_c = "#131722", "#181c27", "#2a2e39", "#e2e8f0", "#94a3b8"
+    fig, ax = plt.subplots(figsize=(7.8, 4.2), dpi=140)
+    fig.patch.set_facecolor(bg)
+    ax.set_facecolor(card_bg)
+
+    xs = list(range(len(labels)))
+    bar_colors = ["#ef4444" if v >= 0 else "#3b82f6" for v in vis_pnls_k]
+
+    ax.bar(
+        xs, vis_pnls_k, width=0.52, color=bar_colors, alpha=0.88, zorder=3,
+        label="종목별 손익" if use_kr else "Per-Trade P&L (k KRW)",
+    )
+    ax.axhline(0, color="#64748b", linewidth=1.0, zorder=2)
+    ax.plot(
+        xs, vis_cum_k, color="#fbbf24", linewidth=2.5, marker="o", markersize=7.2,
+        markerfacecolor=bg, markeredgewidth=2.2, zorder=5,
+        label="누적 확정 손익" if use_kr else "Cumulative P&L (k KRW)",
+    )
+
+    def _fmt_amt_k(vk):
+        if use_kr:
+            return f"{vk / 10.0:+.1f}만" if abs(vk) >= 10 else f"{vk:+.1f}천"
+        return f"{vk:+.1f}k"
+
+    for xi, val, cv in zip(xs, vis_pnls_k, vis_cum_k):
+        txt_lbl = _fmt_amt_k(val)
+        if val >= 0 and abs(cv - val) < 12:
+            ax.text(xi, val * 0.55 if val > 18 else val + 4, txt_lbl, ha="center", va="center",
+                    color="#ffffff" if val > 18 else "#fca5a5", fontsize=9, fontweight="bold",
+                    fontproperties=fp, zorder=6)
+        else:
+            va = "bottom" if val >= 0 else "top"
+            off = 3.5 if val >= 0 else -4.0
+            ax.text(xi, val + off, txt_lbl, ha="center", va=va,
+                    color="#fca5a5" if val >= 0 else "#93c5fd", fontsize=9, fontweight="bold",
+                    fontproperties=fp, zorder=6)
+
+    for xi, cv in enumerate(vis_cum_k):
+        y_off = 12 if cv >= 0 else -14
+        sum_prefix = "누적 " if use_kr else "Sum "
+        ax.annotate(
+            f"{sum_prefix}{_fmt_amt_k(cv)}", (xi, cv), xytext=(0, y_off),
+            textcoords="offset points", ha="center", color="#fde68a", fontsize=8.3,
+            fontweight="bold", fontproperties=fp,
+            bbox=dict(boxstyle="round,pad=0.22", facecolor=bg, edgecolor="#fbbf24", alpha=0.92, lw=0.8),
+            zorder=7,
+        )
+
     ax.set_xticks(xs)
-    ax.set_xticklabels([f"#{x}" for x in xs], color="#9ca3af", fontsize=8)
-    ax.tick_params(axis="y", colors="#9ca3af", labelsize=8)
-    ax.grid(color="#2a3140", linestyle="-", linewidth=0.5, alpha=0.6)
+    ax.set_xticklabels(labels, color=txt_c, fontsize=9, fontproperties=fp)
+    if fp:
+        plt.setp(ax.get_yticklabels(), fontproperties=fp)
+    ax.tick_params(axis="y", colors=muted_c, labelsize=8.5)
+    if use_kr:
+        ax.yaxis.set_major_formatter(lambda v, _: (f"{v / 10:+.0f}만" if abs(v) >= 10 else f"{v:+.0f}천") if v != 0 else "0")
+    else:
+        ax.yaxis.set_major_formatter(lambda v, _: f"{v:+.0f}k" if v != 0 else "0")
+
+    span_min = min(min(vis_pnls_k), min(vis_cum_k), 0.0)
+    span_max = max(max(vis_pnls_k), max(vis_cum_k), 0.0)
+    pad = max(20.0, (span_max - span_min) * 0.22)
+    ax.set_ylim(span_min - pad, span_max + pad * 1.15)
+    ax.grid(axis="y", color=grid_c, linestyle="--", linewidth=0.7, zorder=0)
     for sp in ("top", "right"):
         ax.spines[sp].set_visible(False)
-    for sp in ("bottom", "left"):
-        ax.spines[sp].set_color("#374151")
+    for sp in ("left", "bottom"):
+        ax.spines[sp].set_color("#334155")
 
-    final_rate = ys[-1]
-    opens = sum(1 for r in records if r.get("status") == "OPEN")
-    ax.set_title(
-        f"Cumulative Win Rate: {final_rate:.2f}%  (Win {w_cnt} / Loss {len(settled) - w_cnt} / Open {opens})",
-        color="#f3f4f6",
-        fontsize=10,
-        pad=10,
-    )
-    plt.tight_layout()
-    plt.savefig(out_path, facecolor=fig.get_facecolor())
+    if use_kr:
+        title = f"확정 손익 & 누적 추이  |  승률 {win_rate:.1f}% ({wins}승 {losses}패 · 진행중 {opens}건)"
+        subtitle = f"누적 확정 손익: {total_pnl:+,.0f}원   (빨강=수익 · 파랑=손실 · 노랑=누적)"
+    else:
+        title = f"Settled P&L & Cumulative  |  Win Rate {win_rate:.1f}% (W{wins} / L{losses} / Open {opens})"
+        subtitle = f"Realized Total: {total_pnl:+,.0f} KRW   (Red=Profit, Blue=Loss, Yellow=Cumulative)"
+
+    fig.suptitle(title, color=txt_c, fontsize=11.2, fontweight="bold", y=0.96, fontproperties=fp)
+    fig.text(0.5, 0.895, subtitle, ha="center", color=muted_c, fontsize=8.6, fontproperties=fp)
+    leg = ax.legend(loc="upper right", facecolor=bg, edgecolor="#334155", fontsize=8.2, labelcolor=txt_c)
+    if fp:
+        for t in leg.get_texts():
+            t.set_fontproperties(fp)
+
+    plt.tight_layout(rect=[0, 0, 1, 0.88])
+    plt.savefig(out_path, facecolor=bg)
     plt.close(fig)
     return out_path
 
@@ -2038,7 +2152,7 @@ def run_daily():
             rate_str = f"{wins_n / done_n * 100:.2f}%" if done_n > 0 else "-"
             send_telegram_photo(
                 acc_img,
-                f"📈 <b>누적 성공률 추이: {rate_str}</b> ({wins_n}승 {loss_n}패 · 초록=수익 / 빨강=손절)",
+                f"📊 <b>확정 손익 & 누적 추이</b> (승률 {rate_str} · {wins_n}승 {loss_n}패 · 빨강=수익 / 파랑=손실)",
                 parse_mode="HTML",
             )
 
