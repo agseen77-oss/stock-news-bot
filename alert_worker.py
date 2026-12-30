@@ -2059,9 +2059,10 @@ def run_daily():
             tgt_parts.append(f"지지 {int(round(snap['auto_stop'])):,}원")
         tgt_line = ("\n  " + " | ".join(tgt_parts)) if tgt_parts else ""
 
+        sort_ret = float(avg_ret_val) if avg_ret_val is not None else -9999.0
         holding_blocks.append((
-            (urgent_flag, weak_score, eval_amt),
-            f"• {pnl_dot} <b>{_esc(h['name'])}</b> {px_txt} ({dp_txt}) [{fb_txt.replace('🟠', '').replace('🟡', '').replace('🟢', '').strip()}]\n"
+            sort_ret,
+            f"{pnl_dot} <b>{_esc(h['name'])}</b> {px_txt} ({dp_txt}) [{fb_txt.replace('🟠', '').replace('🟡', '').replace('🟢', '').strip()}]\n"
             f"  {qty:,}주 · 평단 {avg_str} · 평가 {eval_str}\n"
             f"  {pnl_str} | {trend_txt}{extra_str}{cut7_tag}{tgt_line}"
         ))
@@ -2084,7 +2085,8 @@ def run_daily():
         ])
     msg1_lines.append("")
     holding_blocks.sort(key=lambda item: item[0], reverse=True)
-    msg1_lines.append("\n\n".join(blk for _, blk in holding_blocks))
+    msg1_lines.append("<i>(수익률 높은 순 · 매도 검토는 1번부터 확인)</i>")
+    msg1_lines.append("\n\n".join(f"<b>{idx}.</b> {blk}" for idx, (_, blk) in enumerate(holding_blocks, start=1)))
 
     if lead_hits:
         msg1_lines.extend(["", f"• 호재·수급 포착: {_esc(', '.join(lead_hits))}"])
