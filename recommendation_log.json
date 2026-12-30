@@ -47,8 +47,8 @@
     "inst_3d": false,
     "per": 6.88,
     "status": "OPEN",
-    "last_price": 21500.0,
-    "last_ret_pct": -5.08,
+    "last_price": 21350.0,
+    "last_ret_pct": -5.74,
     "daily_ret": {
       "1": 2.43,
       "2": 1.55,
@@ -110,8 +110,8 @@
     "inst_3d": false,
     "per": 7.43,
     "status": "OPEN",
-    "last_price": 12730.0,
-    "last_ret_pct": 4.0,
+    "last_price": 12760.0,
+    "last_ret_pct": 4.25,
     "daily_ret": {
       "1": 4.98,
       "2": 4.33,
@@ -167,14 +167,14 @@
     "inst_3d": false,
     "per": 37.68,
     "status": "OPEN",
-    "last_price": 44800.0,
-    "last_ret_pct": 7.69,
+    "last_price": 44700.0,
+    "last_ret_pct": 7.45,
     "daily_ret": {
       "1": 2.52,
       "2": 3.85,
       "3": 6.37
     },
-    "peak_ret_pct": 7.93
+    "peak_ret_pct": 8.77
   },
   {
     "date": "2026-12-29",
@@ -195,8 +195,8 @@
     "inst_3d": false,
     "per": 5.71,
     "status": "OPEN",
-    "last_price": 40100.0,
-    "last_ret_pct": -0.87,
+    "last_price": 40150.0,
+    "last_ret_pct": -0.74,
     "daily_ret": {
       "1": 0.0
     },
@@ -208,20 +208,20 @@
     "name": "BNK금융지주",
     "mode": "watch",
     "market_blocked": true,
-    "entry_price": 13560,
-    "pref_low": 13393,
+    "entry_price": 13520,
+    "pref_low": 13391,
     "stop": 12530,
-    "target": 15119,
-    "qty": 57,
-    "est_amt": 772920,
-    "vol_ratio": 0.28,
+    "target": 15113,
+    "qty": 58,
+    "est_amt": 784160,
+    "vol_ratio": 0.39,
     "vol_surge": false,
     "near_high": false,
     "foreign_3d": false,
     "inst_3d": false,
-    "per": 6.31,
+    "per": 6.3,
     "status": "OPEN",
-    "last_price": 13560,
+    "last_price": 13520,
     "last_ret_pct": 0.0
   }
 ]
