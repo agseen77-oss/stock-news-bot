@@ -1,0 +1,37 @@
+name: Main Strategy Backtest
+
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "검증 거래일 수 (기본 240일 ≈ 약 1년)"
+        required: false
+        default: "240"
+        type: string
+      max_stocks:
+        description: "대상 종목 수 (기본 120)"
+        required: false
+        default: "120"
+        type: string
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install requests
+
+      - name: Run main strategy backtest
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python main_backtest.py --days "${{ inputs.days }}" --max-stocks "${{ inputs.max_stocks }}"
